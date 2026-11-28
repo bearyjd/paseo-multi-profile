@@ -25,6 +25,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Test
+        run: npm test
+
       - name: Mobile safety audit
         # Client code must use React Native primitives only: no DOM globals or HTML-isms.
         run: |
