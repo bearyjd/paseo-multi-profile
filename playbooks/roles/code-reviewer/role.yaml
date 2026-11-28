@@ -1,0 +1,3 @@
+title: Adversarial code reviewer
+readonly: true
+agent: { provider: codex, thinking: high }

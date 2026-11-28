@@ -1,0 +1,203 @@
+title: Design a roadmap feature
+description: Design choices with recommendations, a plan, a spec set, each attacked by an adversarial model and reconciled, ending at a build-ready gate. Never builds, commits or merges.
+
+inputs:
+  feature:
+    type: string
+    required: true
+    description: Roadmap feature name, plus any scope, link or pasted requirements
+  constraints:
+    type: string
+    default: ''
+    description: Optional hard constraints (compatibility, deadlines, things not to touch)
+
+outputs:
+  spec_dir: { type: string }
+
+steps:
+  # 1. Design choices, each with options and a recommendation.
+  - id: recommend
+    title: Recommend on each design choice
+    role:
+      name: recommender
+      prompt: |
+        Feature: {{ inputs.feature }}
+        Constraints: {{ inputs.constraints }}
+    inputs: [feature, constraints]
+    outputs:
+      recommendations: { type: string }
+
+  - id: choices_gate
+    title: Confirm or override the recommendations
+    needs: [recommend]
+    gate:
+      question: Read the design choices. Accept the recommendations, or send them back with the choices you want changed.
+      choices:
+        accept: { label: Accept recommendations }
+        revise: { label: Revise, comment: required }
+        stop: { label: Stop, color: danger }
+    on:
+      revise: { goto: recommend, max_loops: 2 }
+      stop: fail
+
+  # 2. Plan, attacked, reconciled.
+  - id: plan
+    title: Build the plan
+    needs: [choices_gate]
+    role:
+      name: planner
+      prompt: |
+        Feature: {{ inputs.feature }}
+        Constraints: {{ inputs.constraints }}
+
+        Accepted design choices (follow them; the human may have overridden
+        recommendations in the gate comment):
+        {{ inputs.recommendations }}
+
+        Produce the implementation plan: ordered slices, files touched, risks,
+        test strategy, rollout and what is explicitly out of scope.
+    inputs: [feature, constraints, recommendations]
+    outputs:
+      draft_plan: { type: string }
+
+  - id: critique_plan
+    title: Adversarial critique of the plan
+    needs: [plan]
+    role:
+      name: critic
+      prompt: |
+        Subject: the plan below, for the feature "{{ inputs.feature }}".
+
+        Design choices:
+        {{ inputs.recommendations }}
+
+        Plan:
+        {{ inputs.draft_plan }}
+    inputs: [feature, recommendations, draft_plan]
+    outputs:
+      plan_objections: { type: string }
+
+  - id: reconcile_plan
+    title: Reconcile the plan with the critique
+    needs: [critique_plan]
+    role:
+      name: planner
+      prompt: |
+        Feature: {{ inputs.feature }}
+
+        Your draft plan:
+        {{ inputs.draft_plan }}
+
+        Adversarial critique:
+        {{ inputs.plan_objections }}
+
+        Verify every objection against the code yourself. For each one record
+        accepted, rejected (with evidence) or needs-human. Return the revised
+        plan in `final_plan`, and the dispositions in `plan_dispositions`,
+        listing needs-human items first.
+    inputs: [feature, draft_plan, plan_objections]
+    outputs:
+      final_plan: { type: string }
+      plan_dispositions: { type: string }
+
+  # 3. Specs, attacked, reconciled.
+  - id: specs
+    title: Write the specs
+    needs: [reconcile_plan]
+    role:
+      name: spec-writer
+      prompt: |
+        Feature: {{ inputs.feature }}
+
+        Design choices:
+        {{ inputs.recommendations }}
+
+        Reconciled plan:
+        {{ inputs.final_plan }}
+    inputs: [feature, recommendations, final_plan]
+    outputs:
+      draft_specs: { type: string }
+
+  - id: critique_specs
+    title: Adversarial critique of the specs
+    needs: [specs]
+    role:
+      name: critic
+      prompt: |
+        Subject: the specs below, for the feature "{{ inputs.feature }}". Also
+        check them against the plan they implement.
+
+        Plan:
+        {{ inputs.final_plan }}
+
+        Specs:
+        {{ inputs.draft_specs }}
+    inputs: [feature, final_plan, draft_specs]
+    outputs:
+      spec_objections: { type: string }
+
+  - id: reconcile_specs
+    title: Reconcile the specs with the critique
+    needs: [critique_specs]
+    role:
+      name: spec-writer
+      prompt: |
+        Feature: {{ inputs.feature }}
+
+        Your draft specs:
+        {{ inputs.draft_specs }}
+
+        Adversarial critique:
+        {{ inputs.spec_objections }}
+
+        Verify every objection against the code and the plan. For each one
+        record accepted, rejected (with evidence) or needs-human. Return the
+        revised specs in `final_specs` and the dispositions in
+        `spec_dispositions`, needs-human items first.
+    inputs: [feature, draft_specs, spec_objections]
+    outputs:
+      final_specs: { type: string }
+      spec_dispositions: { type: string }
+
+  # 4. Human sign-off, then write the artifacts. Nothing is built.
+  - id: ready_gate
+    title: Ready to build?
+    needs: [reconcile_specs]
+    gate:
+      question: Read the reconciled plan, specs and every needs-human item. Approve to write them to docs/features, or send the specs back.
+      choices:
+        approve: { label: Ready to build }
+        rework_specs: { label: Rework specs, comment: required }
+        rework_plan: { label: Rework plan, comment: required }
+        stop: { label: Stop, color: danger }
+    on:
+      rework_specs: { goto: specs, max_loops: 2 }
+      rework_plan: { goto: plan, max_loops: 2 }
+      stop: fail
+
+  - id: write_docs
+    title: Write the build-ready documents
+    needs: [ready_gate]
+    role:
+      name: doc-writer
+      agent: { mode: acceptEdits }
+      prompt: |
+        Feature: {{ inputs.feature }}
+
+        Design choices:
+        {{ inputs.recommendations }}
+
+        Plan:
+        {{ inputs.final_plan }}
+
+        Plan dispositions:
+        {{ inputs.plan_dispositions }}
+
+        Specs:
+        {{ inputs.final_specs }}
+
+        Spec dispositions:
+        {{ inputs.spec_dispositions }}
+    inputs: [feature, recommendations, final_plan, plan_dispositions, final_specs, spec_dispositions]
+    outputs:
+      spec_dir: { type: string }

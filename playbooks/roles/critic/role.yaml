@@ -1,0 +1,3 @@
+title: Adversarial critic
+readonly: true
+agent: { provider: codex, thinking: high }

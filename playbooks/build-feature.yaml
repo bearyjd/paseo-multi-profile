@@ -1,0 +1,99 @@
+title: Build a designed feature
+description: Implements a feature from its docs/features directory slice by slice, attacked by an adversarial reviewer and reconciled, ending at a human gate. Stops at probe slices that need a live Paseo. Never commits, pushes or merges.
+
+inputs:
+  spec_dir:
+    type: string
+    required: true
+    description: Feature directory holding decisions, plan and specs, e.g. docs/features/agent-defaults
+  slices:
+    type: string
+    default: all
+    description: Which slices to build (e.g. "S1-S3"). Default builds in plan order until a probe slice needs a human.
+  constraints:
+    type: string
+    default: ''
+    description: Optional extra constraints (things not to touch, deadlines)
+
+outputs:
+  build_report: { type: string }
+  review_dispositions: { type: string }
+
+steps:
+  - id: build
+    title: Implement the slices
+    role:
+      name: builder
+      agent: { mode: acceptEdits }
+      prompt: |
+        Feature directory: {{ inputs.spec_dir }}
+        Slices to build: {{ inputs.slices }}
+        Constraints: {{ inputs.constraints }}
+
+        Loop context from the playbook (on a rework pass this should carry the
+        human's gate comment; if it is empty or has no feedback, this is the
+        first pass):
+        {{ loop }}
+        On a rework pass, inspect the existing working-tree changes first and
+        fix what the feedback names. Do not start over or revert accepted work.
+
+        Implement per your instructions. Return `build_report` listing, per
+        slice: built / skipped / blocked, the `npm run check` result you saw,
+        files changed, and any `needs_human` probe steps. Return
+        `blocked_on_human` as "yes" if you stopped at a probe slice, else "no".
+    inputs: [spec_dir, slices, constraints]
+    outputs:
+      build_report: { type: string }
+      blocked_on_human: { type: string }
+
+  - id: review
+    title: Adversarial review of the change
+    needs: [build]
+    role:
+      name: code-reviewer
+      prompt: |
+        Feature directory: {{ inputs.spec_dir }}
+
+        Builder's report (verify it, do not trust it):
+        {{ inputs.build_report }}
+
+        Review the uncommitted working-tree change. Return `review_objections`.
+    inputs: [spec_dir, build_report]
+    outputs:
+      review_objections: { type: string }
+
+  - id: reconcile
+    title: Reconcile the change with the review
+    needs: [review]
+    role:
+      name: builder
+      agent: { mode: acceptEdits }
+      prompt: |
+        Feature directory: {{ inputs.spec_dir }}
+
+        Your build report:
+        {{ inputs.build_report }}
+
+        Adversarial review:
+        {{ inputs.review_objections }}
+
+        Reconcile per your instructions. Return the updated report in
+        `final_report` (including the `npm run check` result after your fixes)
+        and the dispositions in `review_dispositions`, needs-human first.
+    inputs: [spec_dir, build_report, review_objections]
+    outputs:
+      final_report: { type: string }
+      review_dispositions: { type: string }
+
+  - id: accept_gate
+    title: Accept the change?
+    needs: [reconcile]
+    gate:
+      question: Review the working-tree diff, the final report and every needs-human item. If the builder stopped at a probe slice, run the probe, then rebuild the remaining slices. Nothing has been committed.
+      choices:
+        accept: { label: Accept (you commit it) }
+        rework: { label: Rework, comment: required }
+        stop: { label: Stop, color: danger }
+    on:
+      rework: { goto: build, max_loops: 2 }
+      stop: fail
