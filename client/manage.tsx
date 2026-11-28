@@ -7,15 +7,18 @@ import {
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { useMemo, useRef, useState } from "react";
+import { assignProfile } from "./assign";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   type Profile,
   formatEnv,
   parseEnv,
+  profileIdsInUse,
   profileLabel,
   profileOf,
+  profilesEqual,
   profilesSettings,
-  slugify,
+  uniqueProfileId,
 } from "../shared/profiles";
 
 /** A grip that reports vertical drag distance. Plain PanResponder, so it works on web and native. */
@@ -70,16 +73,12 @@ function AssignRow({
   const [error, setError] = useState<string | null>(null);
   if (!workspace) return null;
   const current = profileOf(workspace.labels);
+  const labels = workspace.labels;
 
   async function assign(next: string | null) {
     setError(null);
     try {
-      const handle = paseo.workspaces.ref(reference);
-      // Add the destination before removing the source so a failure keeps the original.
-      if (next) await handle.setLabel(profileLabel(next), { assigned: true });
-      if (current && current !== next) {
-        await handle.setLabel(profileLabel(current), { assigned: false });
-      }
+      await assignProfile(paseo.workspaces.ref(reference), labels, next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -136,14 +135,19 @@ function AssignRow({
 
 export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const state = useSettings(profilesSettings);
+  const paseo = usePaseo();
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [envText, setEnvText] = useState("");
   const [providers, setProviders] = useState("");
   const [addMessage, setAddMessage] = useState<string | null>(null);
+  /** The profile as it was when the editor opened, to notice another client changing it. */
+  const editBase = useRef<Profile | null>(null);
   const [drag, setDrag] = useState<{ id: string; dy: number } | null>(null);
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
+  // One group per label in use; used to avoid reusing the id of a removed profile.
+  const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
   const workspaces = useWorkspaces({
     where: (workspace) => !workspace.background,
     orderBy: "name",
@@ -184,7 +188,18 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   }
 
   const profiles = state.values.profiles;
-  const save = (next: Profile[]) => state.save({ profiles: next }, state.revision);
+  /**
+   * Saves against the revision this render saw. If another client saved first the host refuses
+   * it; reload so the screen shows what they saved, and say so instead of failing silently.
+   */
+  const save = async (next: Profile[]): Promise<boolean> => {
+    const ok = await state.save({ profiles: next }, state.revision);
+    if (!ok) {
+      await state.reload();
+      setAddMessage("Profiles changed on another device. Reloaded; check and try again.");
+    }
+    return ok;
+  };
 
   async function add() {
     const trimmed = name.trim();
@@ -192,8 +207,11 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
       setAddMessage("Type a profile name first.");
       return;
     }
-    let id = slugify(trimmed);
-    while (profiles.some((profile) => profile.id === id)) id = `${id}-2`;
+    // Skip ids that workspaces still carry from a removed profile, so they are not re-adopted.
+    const id = uniqueProfileId(trimmed, [
+      ...profiles.map((profile) => profile.id),
+      ...profileIdsInUse([labelGroups.map((group) => String(group.key))]),
+    ]);
     const ok = await save([
       ...profiles,
       { id, name: trimmed, icon: "User", env: {}, envProviders: [] },
@@ -201,8 +219,6 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     if (ok) {
       setName("");
       setAddMessage(`Added ${trimmed}.`);
-    } else {
-      setAddMessage("Could not save the profile. Pull to reload and try again.");
     }
   }
 
@@ -226,7 +242,25 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     }).length;
   }
 
+  /** Removes the profile, then clears its label from the workspaces that still carry it. */
+  async function remove(id: string) {
+    if (!(await save(profiles.filter((profile) => profile.id !== id)))) return;
+    const carriers = labelGroups.find((group) => group.key === profileLabel(id))?.items ?? [];
+    const results = await Promise.allSettled(
+      carriers.map((reference) =>
+        paseo.workspaces.ref(reference).setLabel(profileLabel(id), { assigned: false }),
+      ),
+    );
+    const failed = results.filter((result) => result.status === "rejected").length;
+    setAddMessage(
+      failed > 0
+        ? `Removed. ${failed} workspace(s) still carry the old label; they show under Unassigned.`
+        : `Removed. ${carriers.length} workspace(s) moved to Unassigned.`,
+    );
+  }
+
   function startEdit(profile: Profile) {
+    editBase.current = profile;
     setEditing(profile.id);
     setEditName(profile.name);
     setEnvText(formatEnv(profile.env));
@@ -243,6 +277,18 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean);
+    const live = profiles.find((profile) => profile.id === id);
+    if (!live) {
+      setAddMessage("This profile was removed on another device.");
+      setEditing(null);
+      return;
+    }
+    // Keep the draft and refuse to overwrite an edit made elsewhere since it was opened.
+    if (editBase.current && !profilesEqual(editBase.current, live)) {
+      editBase.current = live;
+      setAddMessage("This profile changed on another device. Review the draft and save again.");
+      return;
+    }
     const ok = await save(
       profiles.map((profile) =>
         profile.id === id
@@ -375,7 +421,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => void save(profiles.filter((item) => item.id !== profile.id))}
+                onPress={() => void remove(profile.id)}
               >
                 <Text style={styles.danger}>Remove</Text>
               </Pressable>

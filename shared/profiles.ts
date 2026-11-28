@@ -57,6 +57,55 @@ export function profileOf(labels: readonly string[]): string | null {
   return found ? found.slice(PROFILE_LABEL_PREFIX.length) : null;
 }
 
+/** Every `profile:<id>` label on a workspace. More than one means two clients assigned at once. */
+export function profileLabelsOf(labels: readonly string[]): string[] {
+  return labels.filter((label) => label.startsWith(PROFILE_LABEL_PREFIX));
+}
+
+/**
+ * The label edits that make a workspace belong to exactly `next` (or to none). Add first, then
+ * remove, so a failure part way keeps the workspace in a profile. Removes every other profile
+ * label, not only the one the caller saw, so concurrent assignments cannot leave two behind.
+ */
+export function assignmentPlan(
+  labels: readonly string[],
+  next: string | null,
+): { add: string | null; remove: string[] } {
+  const target = next ? profileLabel(next) : null;
+  return {
+    add: target && !labels.includes(target) ? target : null,
+    remove: profileLabelsOf(labels).filter((label) => label !== target),
+  };
+}
+
+/** A profile id derived from `name` that is neither in `taken` nor still on any workspace. */
+export function uniqueProfileId(name: string, taken: Iterable<string>): string {
+  const used = new Set(taken);
+  const base = slugify(name);
+  let id = base;
+  for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+/** Profile ids that workspaces still carry as labels, whether or not the profile exists. */
+export function profileIdsInUse(labelSets: Iterable<readonly string[]>): Set<string> {
+  const ids = new Set<string>();
+  for (const labels of labelSets) {
+    for (const label of profileLabelsOf(labels)) ids.add(label.slice(PROFILE_LABEL_PREFIX.length));
+  }
+  return ids;
+}
+
+/** The device's chosen view, falling back to everything when its profile has been removed. */
+export function resolveActive(active: string, profiles: readonly { id: string }[]): string {
+  if (active === ALL_PROFILES || active === UNASSIGNED) return active;
+  return profiles.some((profile) => profile.id === active) ? active : ALL_PROFILES;
+}
+
+export function profilesEqual(a: Profile, b: Profile): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export function slugify(name: string): string {
   const slug = name
     .toLowerCase()

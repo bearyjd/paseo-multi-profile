@@ -20,6 +20,8 @@ export function registerProfiles(server: PluginServerContext) {
   const removeCreate = server.addHook("workspace.create.after", async ({ workspace }, { paseo }) => {
     const chosen = workspace.metadata[PROFILE_METADATA_KEY];
     if (typeof chosen !== "string" || !chosen) return;
+    // The profile may have been removed since the New workspace screen was opened.
+    if (!(await profileById(chosen))) return;
     await paseo.workspaces.ref(workspace.id).setLabel(profileLabel(chosen), { assigned: true });
   });
 

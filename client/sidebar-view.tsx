@@ -8,12 +8,13 @@ import {
   usePaseo,
 } from "@getpaseo/plugin/client";
 import { useMemo, useState } from "react";
+import { assignProfile } from "./assign";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   ALL_PROFILES,
   UNASSIGNED,
   activeSettings,
-  profileLabel,
+  resolveActive,
   profileOf,
   profilesSettings,
   type Profile,
@@ -40,6 +41,7 @@ function WorkspaceRow({
   const [error, setError] = useState<string | null>(null);
   if (!workspace) return null;
   const current = profileOf(workspace.labels);
+  const labels = workspace.labels;
   const label = workspace.title ?? workspace.name;
   // react-native-web forwards onContextMenu (right click); touch uses long press.
   const openMenu = (event?: { preventDefault?: () => void }) => {
@@ -52,11 +54,13 @@ function WorkspaceRow({
   const selected = active.workspace?.key === reference.key;
 
   async function assign(next: string | null) {
-    const handle = paseo.workspaces.ref(reference);
-    // Add the destination before removing the source so a failure keeps the original.
-    if (next) await handle.setLabel(profileLabel(next), { assigned: true });
-    if (current && current !== next) await handle.setLabel(profileLabel(current), { assigned: false });
-    setOpen(false);
+    setError(null);
+    try {
+      await assignProfile(paseo.workspaces.ref(reference), labels, next);
+      setOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
   }
 
   async function archive() {
@@ -341,7 +345,11 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     () => (profileState.status === "ready" ? profileState.values.profiles : []),
     [profileState],
   );
-  const active = activeState.status === "ready" ? activeState.values.active : ALL_PROFILES;
+  // A device may still point at a profile another device has since removed.
+  const active = resolveActive(
+    activeState.status === "ready" ? activeState.values.active : ALL_PROFILES,
+    profiles,
+  );
   const showUnassigned = activeState.status === "ready" ? activeState.values.showUnassigned : true;
   const collapsed = useMemo(
     () => new Set(activeState.status === "ready" ? activeState.values.collapsed : []),

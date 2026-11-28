@@ -29,7 +29,7 @@ Then enable the view in **Settings > Sidebar > Sidebar view**.
 
 ```bash
 npm install
-npm run typecheck
+npm run check                    # typecheck and tests
 paseo plugin install "$(pwd)"   # once
 paseo plugin reload paseo-multi-profile
 ```
