@@ -1,0 +1,49 @@
+name: Dev release
+
+# Rolling prerelease: every push to dev moves the dev-latest tag to that commit
+# and refreshes a single GitHub prerelease. Nothing accumulates in the releases list.
+# (The tag is not called "dev" because that would be ambiguous with the dev branch.)
+
+on:
+  push:
+    branches: [dev]
+
+concurrency:
+  group: dev-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Move dev-latest tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f dev-latest "${GITHUB_SHA}"
+          git push --force origin refs/tags/dev-latest
+
+      - name: Create or refresh the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          short="${GITHUB_SHA::7}"
+          title="Dev build ${short} (after v${version})"
+          notes="Rolling prerelease built from \`dev\` at ${GITHUB_SHA}. It is replaced on every push to dev. Install with \`paseo plugin install github:${GITHUB_REPOSITORY} --ref dev-latest\`. For a stable version use the latest release."
+          if gh release view dev-latest >/dev/null 2>&1; then
+            gh release edit dev-latest --title "${title}" --notes "${notes}" --prerelease
+          else
+            gh release create dev-latest --title "${title}" --notes "${notes}" --prerelease --verify-tag
+          fi

@@ -25,6 +25,12 @@ paseo plugin install github:bearyjd/paseo-multi-profile
 
 Then enable the view in **Settings > Sidebar > Sidebar view**.
 
+## Releases
+
+- **Stable:** bump `version` in `package.json`, merge to `main`, then push a matching tag, for example `git tag v0.2.0 && git push origin v0.2.0`. The Release workflow runs the checks, confirms the tag matches `package.json` and is on `main`, and publishes a GitHub Release with notes generated from merged PRs.
+- **Dev:** every push to `dev` moves the `dev-latest` tag and refreshes one rolling GitHub prerelease. Install it with `paseo plugin install github:bearyjd/paseo-multi-profile --ref dev-latest`.
+- Pin a stable version with `--ref v0.2.0`. Without `--ref`, the install follows the default branch.
+
 ## Develop
 
 ```bash
