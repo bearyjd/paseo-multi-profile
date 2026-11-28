@@ -1,0 +1,3 @@
+title: Builder
+readonly: false
+agent: { provider: claude, thinking: high }
