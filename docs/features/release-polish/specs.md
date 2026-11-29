@@ -1,8 +1,8 @@
 # Release polish: final build specs (reconciled)
 
-Source: the reconciled plan (choices 1c, 2a, 3b, 4b, 5b, 6a; Q1–Q6 at their defaults) plus the critique dispositions. Each slice is one PR to main. Nothing in S0 merges.
+Source: the reconciled plan (choices 1c, 2a, 3b, 4b, 5b, 6a; Q1–Q6 at their defaults) plus the critique dispositions, plus the human's answers to H1–H5 (see "Resolved questions"). Where this file and plan.md differ, this file wins. Each slice is one PR to main. Nothing in S0 merges.
 
-Slice order: S0 → S1 → S2 → S3 → S4 → S5.1 → S5.0 → S5.2 → S6 → S7.
+Slice order: S0 → S1 → S2 → S3 → S4 → S5.1 → S5.0 → S5.2 → S6 → S6.1 → S7.
 
 ## Rollback and forward recovery
 
@@ -10,7 +10,7 @@ Reverting a slice PR undoes only code. Published state needs forward recovery:
 - **A bad stable release vX:** never move the tag. Edit the notes with `gh release edit vX --notes-file <f>`, or release vX+1 patch. Delete a release only if nobody can have installed it yet, and record that in the PR.
 - **dev / dev-latest:** fix forward. Run `gh workflow run dev-sync.yml --repo bearyjd/paseo-multi-profile --ref main` after the fix merges.
 - **The S5.0 fast-forward:** this cannot be undone safely. dev only ever moves forward to main.
-- **The registry listing:** owned by H1. Nothing in this spec publishes to the registry.
+- **The registry listing:** prepared by `npm run release:registry` (S6.1). The listing points at commit-pinned raw URLs, so a bad listing is fixed forward by running S6.1 again at a later main sha (and resubmitting, if the listing is submitted by hand). Nothing in this spec deletes a registry entry.
 
 ## 0. Evidence I opened myself (current tree)
 
@@ -77,6 +77,10 @@ The planner's web-ui gallery citations. This feature's plan is not on disk.
 | 5 | lock held | no |
 | 6 | no merged release PR; pass --commit | no |
 | 7 | tag exists at another commit | no |
+| 8 | `registry`: a listing media URL did not return HTTP 200 with `content-type: image/png` (S6.1) | no |
+| 9 | `registry --submit`: submission not confirmed; the listing JSON is printed for submitting by hand (S6.1) | maybe (see S6.1) |
+
+Codes 0–7 keep their meanings. For the `registry` subcommand, 0 means the listing was printed (or submitted and confirmed), and 1 is its usage, validation and precondition failure.
 
 Error format:
 - Every error is one stderr line: `release: <reason>`.
@@ -92,7 +96,9 @@ General rules:
 - Wait at most 15 minutes. A run that is absent after 15 minutes is **Inconclusive**, never a negative row.
 - Any observed combination that is not a row of a table is Inconclusive.
 - Precedence when rows overlap: Inconclusive > fail rows > success rows.
-- Inconclusive blocks the dependent slice.
+- Inconclusive blocks the dependent slice, with two exceptions (Resolved questions H2 and H5):
+  - an Inconclusive S0.b selects S5.2 path B (manual catch-up of dev; dev-sync.yml is held back);
+  - an Inconclusive S0.c selects the S6 branch that raises `requirements.paseo` to 0.18.1.
 - Cleanup: delete the `probe/*` branches, the `vprobe-*` and `probe-r1-fired-*` tags, and the fork releases.
 
 **S0.a (notes order; gates S3)**
@@ -108,7 +114,7 @@ Outcome rows:
 - **B4:** the command errors.
 - Record the runner's gh version.
 
-**S0.b (R1/R7, bot-token push semantics; gates S5.2)**
+**S0.b (R1/R7, bot-token push semantics; selects S5.2 path A or B)**
 The planner's tables C1–C4 apply, with these additions:
 - The probe-dst workflow uses `actions/checkout@v4` with the default token and pushes tag `probe-r1-fired-<full sha>`.
 - Push 2 must be built on the destination SHA accepted from push 1. Record both SHAs.
@@ -120,23 +126,26 @@ The planner's tables C1–C4 apply, with these additions:
   - (i) bot creating a missing `dev` ref at a commit whose workflows differ from main's default;
   - (ii) bot fast-forwarding an existing dev across a workflow-file change.
   - Record each as allowed, rejected or Inconclusive.
+- A **clean pass** means one fully observed C row and a fully observed allowed/rejected for both (i) and (ii), with no Inconclusive. A clean pass selects S5.2 path A; anything else selects path B until a later S0.b re-run passes cleanly.
 
-**S0.c (0.17.4 whole-manifest acceptance; gates S6)**
+**S0.c (0.17.4 whole-manifest acceptance; selects the S6 `requirements.paseo` branch)**
 1. `mkdir /tmp/p0174-pkg && cd /tmp/p0174-pkg && npm init -y && npm install --ignore-scripts @getpaseo/server@0.17.4`.
 2. In a separate dir `/tmp/p0174-run`, write `check.mjs`. It imports `/tmp/p0174-pkg/node_modules/@getpaseo/server/dist/server/server/plugins/manifest.js` by absolute path and calls `readPluginManifest(process.argv[2])`. It prints `ACCEPT <JSON of media>` or `REJECT <message>`.
-3. For each candidate dir (M1 relative paths, M1b https URLs, M4 `[]`), copy the exact candidate paseo-plugin.json plus assets/ into it and run `node /tmp/p0174-run/check.mjs <dir>`.
+3. For each candidate dir (M1 relative paths, M1b https URLs; no `[]` variant, since `[]` is never shipped), copy the exact candidate paseo-plugin.json plus assets/ into it and run `node /tmp/p0174-run/check.mjs <dir>`.
 4. If readPluginManifest does not exist in 0.17.4, the result is Inconclusive.
 5. Repeat on 0.18.1 using the installed path from §0.
+6. Only for M2 or M3: find the first accepting version. List the published versions between 0.17.4 and 0.18.1 with `npm view @getpaseo/server versions --json`, and repeat steps 1–3 for each in ascending order (a fresh `/tmp/p<version>-pkg` each). The lowest version that ACCEPTs the relative variant with media preserved is **V_min**. Record every version tried and its output line.
 
 Outcome rows:
 - **M1:** both versions ACCEPT the relative variant with media preserved.
 - **M1s:** 0.17.4 ACCEPTs but media is stripped (unknown key). This is allowed: the manifest stays valid and 0.17.4 shows no media.
 - **M2:** 0.17.4 REJECTs with a message mentioning media.
 - **M3:** REJECT for another reason (for example requirements).
-- **M4:** no variant is acceptable; ship `[]`.
+- **M4:** no variant is acceptable on 0.17.4 (and step 6 was not run or found no V_min).
 - Inconclusive otherwise.
+- Every row except M1 and M1s raises `requirements.paseo` in S6 (H2). Shipping `media: []` is not an outcome.
 
-Acceptance S0-1: each probe has exactly one row recorded, with the observed values (SHAs, the run IDs, output lines). Each Inconclusive is named, together with the slice it blocks.
+Acceptance S0-1: each probe has exactly one row recorded, with the observed values (SHAs, the run IDs, output lines, and V_min if found). Each Inconclusive is named, together with the slice it blocks or the fallback path it selects.
 
 ---
 
@@ -526,7 +535,9 @@ All draft rows are kept. Added or changed rows:
 
 ## S5: dev sync (needs the S0.b result)
 
-Order: S5.1 merges to main → S5.0 → S5.2.
+Order: S5.1 merges to main → S5.0 → S5.2 (path A: dev-sync.yml merges; path B: manual catch-up, dev-sync.yml held back).
+
+Repo merge methods (H4, checked by the human on 2026-11-28 with `gh repo view`): merge commit, squash and rebase are all allowed; the default is merge commit; merged branches are not deleted automatically. Because squash is allowed, a squash-merged change that was also pushed directly to dev leaves dev with commits that are not ancestors of main, so the manual divergence reset (S5.2 path A divergence message; S5-2) stays required. Optional mitigation, a repo-settings choice for the human and not part of any slice: turn off squash and rebase merging (`gh repo edit bearyjd/paseo-multi-profile --enable-squash-merge=false --enable-rebase-merge=false`, or Settings → General → Pull Requests).
 
 ### S5.1: shared publisher and guarded dev-release.yml
 
@@ -559,7 +570,7 @@ The script is idempotent. A rerun after a failure between steps 3 and 5 converge
 - Keep the group name `dev-release` at :11-13, so old and new runs share one group.
 - publish job: `timeout-minutes: 10`; checkout :28 `with: fetch-depth: 0`.
 - Replace :30-49 with one step, `env GH_TOKEN: ${{ github.token }}`, `run: bash scripts/dev-publish.sh "${GITHUB_SHA}"`.
-- The trigger is unchanged.
+- The push-to-dev trigger :7-9 is unchanged. Add a `workflow_dispatch:` trigger next to it, so S5.0 (N = 0) and S5.2 path B can publish by hand with `gh workflow run dev-release.yml --repo bearyjd/paseo-multi-profile --ref dev` (GITHUB_SHA is then the dev tip).
 
 Rollout rule (README and PR text): do not rerun any Dev release or Dev sync run created before S5.1 merged. Those runs execute the old unguarded writer.
 
@@ -569,14 +580,18 @@ Rollout rule (README and PR text): do not rerun any Dev release or Dev sync run 
 2. `git rev-list --left-right --count origin/main...origin/dev` prints `N\tM`.
    - M > 0: stop and see the divergence recovery below.
    - N > 0: `git push origin origin/main:refs/heads/dev`.
-   - N = 0: dev already equals main, so no push event occurs. Run the repair `gh workflow run dev-sync.yml --repo bearyjd/paseo-multi-profile --ref main` after S5.2 merges. Until then, S5.0-1 is checked after S5.2.
+   - N = 0: dev already equals main, so no push event occurs. Run `gh workflow run dev-release.yml --repo bearyjd/paseo-multi-profile --ref dev` (the S5.1 dispatch trigger), then check S5.0-1.
 
 Acceptance **S5.0-1**, within 15 minutes:
 - `gh run list --repo bearyjd/paseo-multi-profile --commit <main sha>` shows a successful Dev release or Dev sync run.
 - `gh release view dev-latest --json isPrerelease,name,body` gives isPrerelease true, a name containing `Dev build <short>`, and a body containing the full main sha.
 - `git ls-remote origin refs/tags/dev-latest` equals the main sha.
 
-### S5.2: .github/workflows/dev-sync.yml
+### S5.2: dev sync after S5.0, by S0.b result
+
+The S0.b result picks the path (H5). "Clean pass" is defined in S0.b.
+
+#### Path A (clean S0.b pass): .github/workflows/dev-sync.yml
 
 Triggers and settings:
 - Triggers: `push: branches: [main]` and `workflow_dispatch`.
@@ -620,7 +635,45 @@ README.md:31 Dev bullet text:
 
 Under C3/C4 add: "If a merge changes workflow files, run `git push origin origin/main:refs/heads/dev` by hand."
 
+#### Path B (S0.b Inconclusive): manual catch-up, dev-sync.yml held back
+
+An Inconclusive S0.b does not block S5.2; it switches S5.2 to this path. No dev-sync.yml is added. The S5.2 PR under path B contains only the README Dev text below.
+
+The human fast-forwards dev to main by hand:
+
+```
+git fetch origin
+M=$(git rev-parse origin/main)
+git merge-base --is-ancestor origin/dev origin/main; echo "rc=$?"
+```
+
+- rc=0: dev is an ancestor of main. Push without force:
+
+```
+git push origin "$M:refs/heads/dev"
+```
+
+- rc=1: dev has commits not on main. Stop: (1) confirm those changes are on main (`git log origin/main..origin/dev; git diff origin/dev origin/main`), then (2) `git push --force-with-lease=refs/heads/dev:$(git rev-parse origin/dev) origin "$M:refs/heads/dev"`.
+- Any other rc: stop and investigate; push nothing.
+
+Then publish dev-latest. The push to dev triggers dev-release.yml. If `gh run list --repo bearyjd/paseo-multi-profile --workflow dev-release.yml --commit "$M"` shows no run within 15 minutes, or dev already equalled M (no push event), run:
+
+```
+gh workflow run dev-release.yml --repo bearyjd/paseo-multi-profile --ref dev
+```
+
+Acceptance **S5-B1**, within 15 minutes of the push or dispatch: `git ls-remote origin refs/heads/main refs/heads/dev refs/tags/dev-latest` shows one sha (M), and the dev-latest release name contains `Dev build <short M>` and its body contains M.
+
+While path B is in force, dev does not follow main automatically; a maintainer repeats the commands above when dev needs to catch up. README.md:31 Dev bullet text under path B:
+
+> **Dev:** `dev` is caught up to `main` by a maintainer, and each catch-up moves the `dev-latest` tag and refreshes one rolling prerelease. Install with `paseo plugin install github:bearyjd/paseo-multi-profile --ref dev-latest`. Do not push to dev directly.
+
+Merge condition for dev-sync.yml: it is held back until a later S0.b re-run passes cleanly. That re-run picks the C row, and dev-sync.yml then merges as path A in its own PR, with the path A README text and acceptance.
+
 ### Acceptance (fork whose default branch has the candidate)
+
+Under path B, S5-1, S5-2, S5-4, S5-5, S5-7 and S5-8 are deferred to the path A PR that merges dev-sync.yml. S5-3 and S5-6 exercise dev-publish.sh and run against dev-release.yml (rerun its failed jobs, or dispatch it) instead of dev-sync.yml.
+
 
 - **S5-1:** a normal merge to main. Within 15 minutes, `git ls-remote origin refs/heads/dev refs/tags/dev-latest refs/heads/main` shows one sha three times. The dev-latest release name contains its short sha and the body contains the full sha.
 - **S5-2:**
@@ -641,14 +694,17 @@ Under C3/C4 add: "If a merge changes workflow files, run `git push origin origin
 
 ---
 
-## S6: manifest media (S0.c result required; the registry listing is pending H1)
+## S6: manifest media (S0.c result required)
 
 Files:
 - `git mv docs/screenshots/{sidebar-tree,workspace-menu,profiles-screen}.png assets/screenshots/`. README.md:18 paths change to `assets/screenshots/…`.
-- paseo-plugin.json:6, by S0.c result:
-  - **M1 / M1s:** the three `assets/screenshots/<f>.png` relative paths;
-  - **M2 / M3 / M4 / Inconclusive:** keep `[]`; that is H2.
-- The **registry listing** needs absolute URLs (protocol plugin-registry.js:45). It is not changed by this repo. After S6 merges, the URLs are `https://raw.githubusercontent.com/bearyjd/paseo-multi-profile/<S6 merge commit sha>/assets/screenshots/<f>.png`, pinned to a commit sha, which is immutable and exists once S6 merges. They are handed to the H1 owner.
+- paseo-plugin.json:6 is always the three `assets/screenshots/<f>.png` relative paths, in README order. `media: []` is never shipped (H2).
+- paseo-plugin.json `requirements.paseo` (:8), by S0.c result:
+  - **M1 / M1s:** unchanged, `>=0.17.4`;
+  - **M2 / M3:** raised to `>=<V_min>`, the first version that accepts the manifest (S0.c step 6);
+  - **M4 / Inconclusive:** treated the same as M2/M3, with the minimum raised to `>=0.18.1`, the version whose manifest code was actually read (§0). If S0.c step 5 shows that 0.18.1 also REJECTs the relative variant, the candidate manifest itself is wrong: stop, fix the candidate, and rerun S0.c before S6 merges.
+  - When the minimum is raised, the S6 PR also adds a CHANGELOG `## [Unreleased]` bullet saying so, because it is user-visible (older Paseo versions can no longer install the plugin).
+- The **registry listing** needs absolute URLs (protocol plugin-registry.js:45). It is not changed by this slice; S6.1 builds it from the S6 merge commit (`npm run release:registry -- <S6 merge sha>`).
 
 **scripts/lib/manifest-check.mjs** (pure)
 
@@ -703,16 +759,87 @@ Acceptance:
   2. `paseo plugin ls --json` shows mp-s6 with media equal to the manifest array, and name and icon present.
   3. Remove mp-s6.
   - This verifies manifest media only, **not** the registry gallery.
-- **S6-5 (after merge):** `curl -sSI <each pinned raw URL>` returns 200 with `content-type: image/png`.
-- **Listing:** the gallery deliverable stays **pending H1**. It is not marked done by S6-4.
+- **S6-5 (after merge):** `curl -sSI <each pinned raw URL>` returns 200 with `content-type: image/png` (the pinned URLs are the ones S6.1 builds).
+- **S6-6:** `node -p "require('./paseo-plugin.json').requirements.paseo"` prints the value the S0.c branch above selects, and that branch is named in the PR.
+- **Listing:** the gallery deliverable is S6.1. It is not marked done by S6-4.
 
 Flag for the human: docs/features/agent-defaults/specs.md:24 points screenshots at docs/screenshots; after S6 that should be assets/screenshots/.
 
 ---
 
-## S7: docs (after S3, S4 and S5)
+## S6.1: registry listing (needs S6 merged, and S4)
 
-README.md:28-30 is replaced by the following (the :31 Dev text is as in S5, and :32 is kept):
+The Paseo registry listing has its own `media` (registry.d.ts:35), parsed with PublishedPluginDetailSchema (registry.js:59-63), and its entries must be absolute URLs (protocol plugin-registry.js:45; `new URL` at :54-55). The release helper prepares the listing update (H1).
+
+### Step 1: investigate first (unverified at spec time)
+
+Before writing the submit code, the builder finds out how plugin listings get into the Paseo registry: a submission API, a PR to a registry repo, or a form. Record the finding, with its source, in the S6.1 PR description. The slice then takes exactly one of these branches:
+- **Automatable path found** (an API, or a PR to a registry repo that `gh` can open): `release:registry` prints the listing by default, and submits it only with `--submit`. A PR-based submission uses `gh … --repo <registry owner>/<registry repo>`, named explicitly in the code (not origin). The PR description records the submission target and how a submission is confirmed.
+- **No automatable path** (a form, or unknown): `release:registry` only prints the listing JSON, with one stderr line `release: submit this listing by hand: <where, from step 1>`. `--submit` is not implemented and is rejected as a usage error (exit 1).
+
+### The command: `npm run release:registry -- <sha>`
+
+A new `registry` subcommand in scripts/release.mjs. The usage text from S2 gains `| registry <sha> [--submit]`. package.json gets `"release:registry": "node scripts/release.mjs registry"` after the S4 scripts.
+
+1. `<sha>` must be a full 40-hex commit sha, else exit 1 `release: registry needs a full commit sha`. Parse origin with parseRepo (as in S4 prepare step 1).
+2. `git fetch origin main` (no `--tags`), then `git merge-base --is-ancestor <sha> origin/main` must exit 0. Exit 1 → `release: <sha> is not on origin/main`; any other exit code → `release: ancestry check failed`. A raw URL pinned to a sha that is not on main could disappear.
+3. `git show <sha>:paseo-plugin.json` (the file at that commit, not the working tree). A parse failure → exit 1 `release: paseo-plugin.json at <sha>: <message>`.
+4. Build the listing media with `listingMedia` (below). Its errors exit 1, for example `release: paseo-plugin.json at <sha> has no media` for a commit from before S6.
+5. Check every URL with `checkMediaResponse` (below). Any failure → exit 8 `release: <url> returned <status> <content-type>` (or `<error>`), one line per failing URL. Nothing is printed to stdout and nothing is submitted.
+6. Print the listing JSON to stdout: `{"id": <manifest id>, "media": [<urls>]}`, `JSON.stringify(…, null, 2)`. Other listing fields (for example the optional `icon` URL, plugin-registry.js:43) are added only if step 1 shows the listing needs them.
+7. Only with `--submit` on the automatable branch: submit, then confirm (as recorded in step 1). Confirmed → exit 0. A non-zero exit, timeout or ENOENT, with the submission not confirmed by a re-query → exit 9 `release: listing submission not confirmed; submit the printed listing by hand`, with the listing JSON still printed. Under a PR-based submission, if the re-query finds the PR, print its URL and exit 0 (as in S4 prepare's M5 reconcile).
+
+Same rules as S4:
+- Every gh call passes `--repo` explicitly (from the parsed origin, or the named registry repo for a registry PR).
+- The `Run` boundary, `GIT_TERMINAL_PROMPT=0`/`GH_PROMPT_DISABLED=1` env and timeouts are those of S4; the HTTP check has a 30 000 ms timeout per URL.
+- Every printed URL, error message and child stderr goes through `redact()`.
+- It takes no lock, like `notes`: it changes no repo state. (A submitting run changes only registry state.)
+
+### scripts/lib/registry-listing.mjs (pure)
+
+- `listingMedia(manifest, {owner, repo, sha}) -> string[]`, throws `ListingError` on failure:
+  - `media` not an array, or empty → `paseo-plugin.json at <sha> has no media`;
+  - an entry that is not a string matching `^assets/screenshots/[^/]+\.png$` → `media[i] is not an assets/screenshots/*.png path`;
+  - otherwise each entry `p` maps to `https://raw.githubusercontent.com/<owner>/<repo>/<sha>/<p>`, in manifest order. For this repo that is `https://raw.githubusercontent.com/bearyjd/paseo-multi-profile/<sha>/assets/screenshots/<f>.png`.
+- `checkMediaResponse(url, {status, contentType, error}) -> string | null`: null only for status 200 with a content-type whose media type is `image/png`; otherwise the exit 8 message. The real fetch (Node 22 `fetch`, `redirect: 'error'`, an AbortSignal timeout) lives in release.mjs behind an injectable `http(url)`.
+
+### Tests (tests/registry-listing.test.mjs, plus rows in tests/release.test.mjs)
+
+| Name | Input | Expected |
+|---|---|---|
+| `listingMedia happy` | the S6 manifest, `bearyjd/paseo-multi-profile`, a 40-hex sha | the three raw URLs, in order, exactly in the format above |
+| `listingMedia empty` | `media: []` | ListingError `has no media` |
+| `listingMedia missing` | media key removed | ListingError `has no media` |
+| `listingMedia bad entry` | `docs/x.png`, `../x.png`, `https://e/x.png`, `5` | ListingError `media[0] is not …` each |
+| `checkMediaResponse ok` | 200, `image/png` | null |
+| `checkMediaResponse ok with params` | 200, `image/png; charset=binary` | null |
+| `checkMediaResponse fails` | 404; 200 `text/html`; `error: 'timeout'` | a message each |
+| `registry not on main` | ancestry rc 1 | exit 1, no http call |
+| `registry short sha` | `abc1234` | exit 1, zero commands run |
+| `registry url fails` | one fake http 404 | exit 8, stdout empty |
+| `registry prints listing` | all fake http 200 png | exit 0, stdout parses to `{id, media}` |
+| `registry gh uses --repo` | `--submit`, PR branch | every gh call has `--repo` |
+| `registry redacts` | origin with a fake-secret credential | no secret in output |
+| `registry submit not confirmed` | `--submit`, submit fails, re-query empty | exit 9, listing on stdout |
+
+### Ordering
+
+- Run it after S6 merges, with the S6 merge commit sha.
+- Run it again after any release whose merged changes touch `assets/screenshots/` or the manifest `media`, with that release's merge commit sha R.
+
+### Acceptance
+
+- **S6.1-0:** the S6.1 PR description records the step 1 finding and its source, and names the branch taken.
+- **S6.1-1:** `npm run check` exits 0, and all S6.1 tests pass.
+- **S6.1-2 (live, read-only):** `npm run release:registry -- <S6 merge sha>` exits 0 and prints a listing whose media are the three pinned URLs. `curl -sSI` on each returns 200 with `content-type: image/png` (this is S6-5).
+- **S6.1-3:** `npm run release:registry -- <a sha from before S6>` exits 1 with `has no media`.
+- **S6.1-4 (automatable branch only):** one real `--submit` exits 0, and the registry entry (`<registry>/plugins/<id>.json`, registry.js:70) shows the pinned media URLs. On the print-only branch, the human submits the printed listing by hand and records where.
+
+---
+
+## S7: docs (after S3, S4, S5 and S6.1)
+
+README.md:28-30 is replaced by the following (the :31 Dev text is as in S5, path A or path B, and :32 is kept). The step 5 wording follows the S6.1 branch taken:
 
 ```
 ### Stable releases
@@ -721,8 +848,9 @@ README.md:28-30 is replaced by the following (the :31 Dev text is as in S5, and 
 2. On an up-to-date, clean `main` (`git pull --ff-only`): `npm run release:prepare -- <patch|minor|major|X.Y.Z>`. It bumps package.json and package-lock.json, moves the Unreleased notes under the new version, and opens a `release/vX` PR.
 3. Review and merge that PR.
 4. `npm run release:tag -- X.Y.Z` tags the merge commit (annotated) and pushes it. The Release workflow checks the version, that the tag is on main, and the changelog section, then publishes the changelog section plus GitHub's PR list since the last published release.
+5. If the release changed the screenshots or the manifest `media`: `npm run release:registry -- <release merge sha>`. It builds the registry listing's media as raw.githubusercontent.com URLs pinned to that commit, checks each returns HTTP 200, and prints the listing JSON. <Automatable branch: add `--submit` to submit it. Print-only branch: submit the printed listing at <where>.>
 
-Exit codes: 0 done, 1 precondition failed (nothing changed), 2 failed part-way (undo steps printed), 3 open the PR by hand, 4 several matching PRs, 5 another run holds the lock, 6 no merged release PR (pass --commit), 7 the tag exists elsewhere (not changed).
+Exit codes: 0 done, 1 precondition failed (nothing changed), 2 failed part-way (undo steps printed), 3 open the PR by hand, 4 several matching PRs, 5 another run holds the lock, 6 no merged release PR (pass --commit), 7 the tag exists elsewhere (not changed), 8 a listing media URL is not reachable (nothing printed or submitted), 9 listing submission not confirmed (submit the printed listing by hand).
 
 Manual fallback: edit the version in package.json and both version fields in package-lock.json, edit CHANGELOG.md, merge, then `git tag -a vX -m vX <merge sha> && git push origin vX`.
 
@@ -733,7 +861,8 @@ playbooks/roles/builder/instructions.md: add a bullet after :11: `- For user-vis
 
 Acceptance:
 - **S7-1:** `grep -c '^## \[Unreleased\]' CHANGELOG.md` prints 1.
-- **S7-2:** `grep -o 'release:[a-z]*' README.md | sort -u` prints exactly release:prepare and release:tag.
+- **S7-2:** `grep -o 'release:[a-z]*' README.md | sort -u` prints exactly release:prepare, release:registry and release:tag.
+- **S7-3:** the README step 5 names the S6.1 branch actually taken (no `<…>` placeholder left).
 
 ---
 
@@ -747,15 +876,18 @@ Expected:
 - (a) The release vX exists; its body has the changelog bullets plus `compare/v0.2.0...vX`.
 - (b) Within 15 minutes, record M = `git ls-remote origin refs/heads/main`. dev and dev-latest equal M, and R is an ancestor of M (`git merge-base --is-ancestor R M`).
 - (c) `paseo plugin install github:bearyjd/paseo-multi-profile --ref vX --id mp-e2e` lists media per the S6 branch. Remove mp-e2e afterwards.
-- The registry gallery is not part of E2E-1; that is H1.
+- Under S5.2 path B, check (b) after the manual catch-up (S5-B1), not within 15 minutes of the merge.
+- The registry gallery is not part of E2E-1; that is S6.1 (run it for E2E-1 only if the release changed screenshots).
 
-## Needs-human questions
+## Resolved questions
 
-- **H1 (registry listing media):** the registry listing has its own `media` (registry.d.ts:35), and it must be absolute URLs (protocol plugin-registry.js:45). Who submits or updates the listing, does the submission expand manifest paths, and should it use the S6 commit-pinned raw URLs? Until answered, the plugin-listing deliverable is pending.
-- **H2:** if S0.c gives M2 or M3, either raise `requirements.paseo` to the first version that accepts the manifest, or ship `[]` and defer.
-- **H3:** confirm the per-PR Unreleased-bullet rule stays advisory. CI enforces only structure and the current-version section.
-- **H4:** the repo's allowed merge methods (`gh api repos/bearyjd/paseo-multi-profile --jq '{allow_squash_merge,allow_merge_commit,allow_rebase_merge}'`, not run). If squash is allowed, accept that any direct dev push needs the S5 human reset.
-- **H5:** S0.b rows for combinations that the planner's table does not list are recorded as Inconclusive. Confirm that Inconclusive blocks S5.2, rather than the human picking C2/C4 manually.
+The human answered H1–H5; the answers are applied in the slices named.
+
+- **H1 (registry listing media):** the release helper prepares the registry listing update. The registry requires absolute https URLs (protocol plugin-registry.js:45), so the listing uses raw.githubusercontent.com URLs pinned to a main commit sha. Applied in S6.1 (`npm run release:registry -- <sha>`); how listings reach the registry is investigated first in S6.1 step 1.
+- **H2:** if the S0.c probe shows Paseo 0.17.4 rejects the manifest (M2 or M3), raise `requirements.paseo` to the first version that accepts it and ship the screenshots. Shipping `media: []` is no longer an option. M4 and Inconclusive are treated the same, with the minimum raised to 0.18.1. Applied in S0.c and S6.
+- **H3:** adding a CHANGELOG bullet in each PR stays guidance only. CI checks structure and the current-version section only. This matches the specs as written (S2 ci.yml step, S7 README step 1); no change.
+- **H4:** checked by the human on 2026-11-28 with `gh repo view`: merge commit, squash and rebase are all allowed; the default is merge commit; merged branches are not deleted automatically. Because squash is allowed, the S5 manual reset for any direct push to dev stays required. Optional mitigation: turn off squash and rebase in the repo settings. Recorded in S5.
+- **H5:** an Inconclusive S0.b does not block S5.2. It switches S5.2 to path B, a manual one-off catch-up of dev to main, and dev-sync.yml does not merge until a later S0.b re-run passes cleanly. Applied in S0 and S5.2.
 
 ## Not checked or run
 
@@ -763,12 +895,13 @@ Expected:
 - Any Actions run.
 - R1, R2, R7 and S0.b(i)/(ii).
 - The 0.17.4 schema.
-- The registry and gallery with real data; the registry submission path.
+- The registry and gallery with real data; the registry submission path. S6.1 depends on it: S6.1 step 1 investigates it and picks the automatable or print-only branch.
 - Renovate's lockfile behaviour.
 - Whether vitest collects .mjs files.
 - The JSON.stringify round-trip of package.json and package-lock.json (S4-0; that check was interrupted).
 - GitHub concurrency semantics.
-- The repo's merge-method settings.
+- Which @getpaseo/server versions exist between 0.17.4 and 0.18.1 (S0.c step 6).
+- That raw.githubusercontent.com serves the PNGs with `content-type: image/png` (S6-5, S6.1).
 - The planner's web-ui citations.
 - This feature's plan text (not on disk).
 
@@ -776,30 +909,30 @@ Expected:
 
 ## Spec dispositions
 
-Needs-human items first.
+Needs-human items first. H1–H5 have since been answered (see "Resolved questions" and the human-answer entries at the end); the "needs-human" labels below record the state at spec time.
 
-**#7: needs-human (H1); the factual objection is accepted**
+**#7: needs-human (H1, now resolved by S6.1); the factual objection is accepted**
 - Verified:
   - protocol/dist/plugin-registry.js:45 is `media: z.array(z.string().url())`;
   - :54-55 run `new URL`;
   - registry.js:59-63 parses the document;
   - index.js:188-194 copies local manifest media.
 - So a git install and the registry listing are different data, and relative paths cannot go in the registry.
-- Change: S6-4 now verifies manifest media only. The M1b "future tag" URLs are replaced by URLs pinned to the S6 merge commit, checked with curl in S6-5. The listing stays pending H1, and E2E-1 no longer claims the gallery.
+- Change: S6-4 now verifies manifest media only. The M1b "future tag" URLs are replaced by URLs pinned to the S6 merge commit, checked with curl in S6-5. The listing was left pending H1 (now S6.1), and E2E-1 no longer claims the gallery.
 
-**#6: accepted; needs-human for H4**
+**#6: accepted; needs-human for H4 (now resolved: squash allowed, reset stays required)**
 - Verified: dev-release.yml:34-35 force-pushes unconditionally. A squash merge does not make D an ancestor.
 - Change: dev-publish.sh fails closed on unrelated refs and on ancestry rc 128. Its tag push uses force-with-lease. The divergence message prints an explicit human reset with force-with-lease. S5-2 exercises the squash case and its recovery, and S5-6 the unrelated-ref case.
-- The repo's merge-method settings were not read (that check was interrupted), so they are H4.
+- The repo's merge-method settings were not read (that check was interrupted), so they were H4; the human has since checked them.
 
-**#9: accepted; needs-human for H5**
+**#9: accepted; needs-human for H5 (now resolved: Inconclusive selects S5.2 path B)**
 - S0.a is now a self-contained fixture (a literal notes file plus two scratch tags), so it needs no S2 or S3 files.
 - Added rules:
   - runs are queried by SHA;
   - absence after 15 minutes is Inconclusive;
   - push 2 is built on the destination SHA accepted from push 1;
   - unlisted combinations, including the two cited, are Inconclusive.
-- Whether Inconclusive must block S5.2 is H5. The planner's table is not on disk, so its exact rows were not reopened.
+- Whether Inconclusive must block S5.2 was H5 (answered: it does not; it selects path B). The planner's table is not on disk, so its exact rows were not reopened.
 
 **#1: accepted**
 - Verified: the draft printed an unconditional `git push origin --delete` and switched branch without restoring files.
@@ -893,3 +1026,42 @@ Needs-human items first.
   - S5-4 and S5-1 check the full SHA in the release body.
 
 Rejected: none.
+
+### Human answers to H1–H5 (applied after spec time)
+
+**Human decision 1: H1–H5 recorded; applied**
+- `## Needs-human questions` is renamed `## Resolved questions` and records the five answers, each pointing at the slice it changes.
+- H3 needed no spec change. H4's checked settings are recorded in S5.
+
+**Human decision 2: S6 ships the screenshots on every S0.c branch; applied**
+- The heading no longer says the registry listing is pending H1.
+- The "M2 / M3 / M4 / Inconclusive: keep `[]`" branch is deleted. paseo-plugin.json media is always the three `assets/screenshots/*.png` paths.
+- M2/M3 raise `requirements.paseo` to V_min, found by the new S0.c step 6. M4 and Inconclusive raise it to 0.18.1. Added S6-6.
+- S0.c row M4 no longer says "ship `[]`", step 3 no longer probes a `[]` variant, and the S0 rule "Inconclusive blocks the dependent slice" names the S0.c exception.
+- "They are handed to the H1 owner" is replaced by a pointer to S6.1.
+- Added: if 0.18.1 also rejects the relative variant, S6 stops and the candidate is fixed (raising the minimum cannot help then).
+
+**Human decision 3: new slice S6.1, registry listing; applied**
+- S6.1 is placed after S6, with the investigate-first step 1 and both branches (automatable: print by default, `--submit` to submit; none: print only).
+- `npm run release:registry -- <sha>` builds pinned raw.githubusercontent.com URLs, checks each for HTTP 200 (and `image/png`, matching S6-5), and prints or submits the listing.
+- New exit codes 8 (URL check failed) and 9 (submission not confirmed) are added to §1. Codes 0–7 keep their meanings.
+- Same `--repo` binding, `Run` boundary and `redact()` rules as S4. Pure `listingMedia` and `checkMediaResponse` have unit tests.
+- Ordering: after S6 merges, and again after any release that changes screenshots. Depends on S6 merged and S4.
+- The slice order line and the forward-recovery entry for the registry listing are updated.
+
+**Human decision 4: S5.2 split into paths A and B; applied**
+- Path A (clean S0.b pass) is the dev-sync.yml spec as written. "Clean pass" is defined in S0.b, and S0.b now "selects" rather than "gates" S5.2.
+- Path B (Inconclusive): exact commands for the manual fast-forward (`git merge-base --is-ancestor origin/dev origin/main`, then `git push origin <main sha>:refs/heads/dev`, then `gh workflow run dev-release.yml` if needed), acceptance S5-B1, a path B README Dev text, and the merge condition for dev-sync.yml (a clean S0.b re-run).
+- dev-release.yml had no `workflow_dispatch` trigger (§0: push-to-dev only), so S5.1 now adds one. S5.0's N = 0 repair uses it instead of waiting for dev-sync.yml.
+- The S5 acceptance list says which checks are deferred under path B.
+
+**Human decision 5: "Not checked or run" updated; applied**
+- "The repo's merge-method settings" is removed (checked by the human, H4).
+- "The registry submission path" is kept, noting that S6.1 depends on it. Two new unverified items from decisions 2 and 3 are added (versions between 0.17.4 and 0.18.1; the raw URL content-type).
+
+**Human decision 6: dependencies and S7; applied**
+- S7 now waits for S6.1, documents `release:registry` as README Releases step 5, and lists exit codes 8 and 9. S7-2 expects release:registry too; S7-3 is new.
+- S7's Dev text follows S5 path A or B. E2E-1 points the gallery at S6.1 and checks dev == main after the manual catch-up under path B.
+
+**Human decision 7: these entries; applied**
+- One entry per decision above. The earlier entries #6, #7 and #9 keep their text, with notes that H1, H4 and H5 are now resolved.

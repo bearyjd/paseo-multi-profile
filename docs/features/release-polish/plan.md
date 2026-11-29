@@ -2,7 +2,9 @@
 
 Accepted choices: 1(c), 2(a), 3(b), 4(b), 5(b), 6(a). Q1–Q6 take the recommended defaults: no PAT; dev trails main; CHANGELOG is not added to `files`; screenshots go to assets/; tagging is done by a human; no recapture.
 
-New decision gate: S6 is blocked on H1. The web gallery renders the registry listing's media through `new URL(t)` with no base, so whether relative paths work is unverified.
+> Superseded in part: H1–H5 are resolved in [specs.md](specs.md#resolved-questions). Where this plan differs (the H1 gate on S6, the M4 `media: []` branch, S6 order), specs.md wins.
+
+New decision gate (at plan time): S6 is blocked on H1. The web gallery renders the registry listing's media through `new URL(t)` with no base, so whether relative paths work is unverified.
 
 ## Evidence
 
