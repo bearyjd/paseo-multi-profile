@@ -43,3 +43,8 @@ jobs:
       - name: Lockfile version matches
         run: |
           node -e 'const p=require("./package.json").version;const l=require("./package-lock.json");const a=l.version,b=(l.packages&&l.packages[""]||{}).version;if(p!==a||p!==b){console.log(`::error::Version mismatch: package.json=${p} package-lock.json version=${a} packages[""].version=${b}. Run node scripts/release.mjs or fix both files.`);process.exit(1)}'
+
+      - name: Changelog structure and current-version notes
+        run: |
+          node scripts/release.mjs lint
+          node scripts/release.mjs notes "v$(node -p "require('./package.json').version")" > /dev/null
