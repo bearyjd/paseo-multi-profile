@@ -30,12 +30,10 @@ steps:
         Slices to build: {{ inputs.slices }}
         Constraints: {{ inputs.constraints }}
 
-        Loop context from the playbook (on a rework pass this should carry the
-        human's gate comment; if it is empty or has no feedback, this is the
-        first pass):
-        {{ loop }}
-        On a rework pass, inspect the existing working-tree changes first and
-        fix what the feedback names. Do not start over or revert accepted work.
+        Rework: if {{ inputs.spec_dir }}/rework.md exists, this is a rework
+        pass. Read it first, inspect the existing working-tree changes, and fix
+        what it names. Do not start over or revert accepted work. If it does
+        not exist, this is the first pass.
 
         Implement per your instructions. Return `build_report` listing, per
         slice: built / skipped / blocked, the `npm run check` result you saw,
@@ -89,10 +87,10 @@ steps:
     title: Accept the change?
     needs: [reconcile]
     gate:
-      question: Review the working-tree diff, the final report and every needs-human item. If the builder stopped at a probe slice, run the probe, then rebuild the remaining slices. Nothing has been committed.
+      question: Review the working-tree diff, the final report and every needs-human item. To rework, first write your feedback to <spec_dir>/rework.md (the gate comment does not reach the builder), then choose Rework. If the builder stopped at a probe slice, run the probe, then rebuild the remaining slices. Nothing has been committed.
       choices:
         accept: { label: Accept (you commit it) }
-        rework: { label: Rework, comment: required }
+        rework: { label: Rework (feedback in rework.md), comment: required }
         stop: { label: Stop, color: danger }
     on:
       rework: { goto: build, max_loops: 2 }
