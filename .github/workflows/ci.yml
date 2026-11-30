@@ -39,3 +39,7 @@ jobs:
 
       - name: Manifest sanity
         run: node -e "const m=require('./paseo-plugin.json'); if(!m.id||!m.requirements||!m.requirements.paseo){console.error('paseo-plugin.json needs id and requirements.paseo');process.exit(1)}"
+
+      - name: Lockfile version matches
+        run: |
+          node -e 'const p=require("./package.json").version;const l=require("./package-lock.json");const a=l.version,b=(l.packages&&l.packages[""]||{}).version;if(p!==a||p!==b){console.log(`::error::Version mismatch: package.json=${p} package-lock.json version=${a} packages[""].version=${b}. Run node scripts/release.mjs or fix both files.`);process.exit(1)}'
