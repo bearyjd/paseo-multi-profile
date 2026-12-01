@@ -3,7 +3,11 @@
   "name": "Multi profile",
   "description": "Separate workspaces into profiles such as home and work on one Paseo daemon, with optional per-profile environment variables.",
   "icon": "assets/icon.png",
-  "media": [],
+  "media": [
+    "assets/screenshots/sidebar-tree.png",
+    "assets/screenshots/workspace-menu.png",
+    "assets/screenshots/profiles-screen.png"
+  ],
   "requirements": {
     "paseo": ">=0.17.4"
   }

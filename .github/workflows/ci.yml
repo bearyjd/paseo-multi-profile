@@ -37,8 +37,8 @@ jobs:
             exit 1
           fi
 
-      - name: Manifest sanity
-        run: node -e "const m=require('./paseo-plugin.json'); if(!m.id||!m.requirements||!m.requirements.paseo){console.error('paseo-plugin.json needs id and requirements.paseo');process.exit(1)}"
+      - name: Manifest check
+        run: node scripts/check-manifest.mjs
 
       - name: Lockfile version matches
         run: |
