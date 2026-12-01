@@ -93,7 +93,7 @@ Error format:
 General rules:
 - Record every probe by exact ref and SHA.
 - Query runs by SHA: `gh run list --repo <fork> --commit <sha> --json databaseId,event,conclusion,headSha`.
-- Wait at most 15 minutes. A run that is absent after 15 minutes is **Inconclusive**, never a negative row.
+- Wait at most 15 minutes. A run that is absent after 15 minutes is **Inconclusive**, never a negative row. The one exception is a bot push in S0.b after a passing control (H6).
 - Any observed combination that is not a row of a table is Inconclusive.
 - Precedence when rows overlap: Inconclusive > fail rows > success rows.
 - Inconclusive blocks the dependent slice, with two exceptions (Resolved questions H2 and H5):
@@ -118,7 +118,7 @@ Outcome rows:
 The planner's tables C1–C4 apply, with these additions:
 - The probe-dst workflow uses `actions/checkout@v4` with the default token and pushes tag `probe-r1-fired-<full sha>`.
 - Push 2 must be built on the destination SHA accepted from push 1. Record both SHAs.
-- "Push succeeded and the detector run is absent after 15 minutes" is Inconclusive.
+- **ok-silent (H6):** if the control passed, "push succeeded and the detector run is absent after 15 minutes" is the observed row **ok-silent**. If the control did not pass, it is Inconclusive.
 - "Detector completed with failure before its tag step" is Inconclusive.
 - "Success, then a transport error twice" is Inconclusive.
 - Only fully observed rows select C1 or C3.
@@ -881,15 +881,18 @@ Expected:
 
 ## Resolved questions
 
-The human answered H1–H5; the answers are applied in the slices named.
+The human answered H1–H6; the answers are applied in the slices named.
 
 - **H1 (registry listing media):** the release helper prepares the registry listing update. The registry requires absolute https URLs (protocol plugin-registry.js:45), so the listing uses raw.githubusercontent.com URLs pinned to a main commit sha. Applied in S6.1 (`npm run release:registry -- <sha>`); how listings reach the registry is investigated first in S6.1 step 1.
 - **H2:** if the S0.c probe shows Paseo 0.17.4 rejects the manifest (M2 or M3), raise `requirements.paseo` to the first version that accepts it and ship the screenshots. Shipping `media: []` is no longer an option. M4 and Inconclusive are treated the same, with the minimum raised to 0.18.1. Applied in S0.c and S6.
 - **H3:** adding a CHANGELOG bullet in each PR stays guidance only. CI checks structure and the current-version section only. This matches the specs as written (S2 ci.yml step, S7 README step 1); no change.
 - **H4:** checked by the human on 2026-11-28 with `gh repo view`: merge commit, squash and rebase are all allowed; the default is merge commit; merged branches are not deleted automatically. Because squash is allowed, the S5 manual reset for any direct push to dev stays required. Optional mitigation: turn off squash and rebase in the repo settings. Recorded in S5.
 - **H5:** an Inconclusive S0.b does not block S5.2. It switches S5.2 to path B, a manual one-off catch-up of dev to main, and dev-sync.yml does not merge until a later S0.b re-run passes cleanly. Applied in S0 and S5.2.
+- **H6** (2026-12-01, after the probes): in S0.b, a missing detector run counts as ok-silent when the control passed. As first written, rows C1 and C3 could never be selected, because the absence they describe was ruled Inconclusive. Under this rule the 2026-11-30 run ([probes.md](probes.md)) is a clean pass: **C1**, (i) allowed, (ii) allowed. **S5.2 takes path A**, with a publish job in dev-sync.yml. Applied in S0.
 
 ## Not checked or run
+
+This list records the state at spec time. R1, R2, R7, S0.b(i)/(ii) and the 0.17.4 schema have since been probed: see [probes.md](probes.md).
 
 - npm run check (no node_modules).
 - Any Actions run.
@@ -1065,3 +1068,10 @@ Rejected: none.
 
 **Human decision 7: these entries; applied**
 - One entry per decision above. The earlier entries #6, #7 and #9 keep their text, with notes that H1, H4 and H5 are now resolved.
+
+### H6 (applied after the probes)
+
+**Human decision 8: S0.b counts a missing run as ok-silent after a passing control; applied**
+- S0 general rule and S0.b amended. S0.a and S0.c rules are unchanged.
+- The earlier disposition "absence after 15 minutes is Inconclusive" (#9) now holds everywhere except that one S0.b case.
+- S5.2 takes path A. Path B stays in the spec as the fallback for a later re-run that is not a clean pass.
