@@ -1,0 +1,87 @@
+name: Dev sync
+
+# Every merge to main fast-forwards dev and publishes dev-latest.
+# The publish job is here because a push made with GITHUB_TOKEN does not start dev-release.yml.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# The same group as dev-release.yml, so the two never publish at once.
+concurrency:
+  group: dev-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      target: ${{ steps.ff.outputs.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fast-forward dev to main
+        id: ff
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          # The main tip now, not GITHUB_SHA, so whichever queued run survives syncs the latest main.
+          T=$(git rev-parse origin/main)
+          out=$(git ls-remote --heads origin refs/heads/dev) || { echo "::error::lookup failed"; exit 1; }
+          if [ -z "$out" ]; then
+            git push origin "$T:refs/heads/dev"
+            echo "target=$T" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          D=$(cut -f1 <<<"$out")
+          git fetch origin dev
+          if [ "$D" = "$T" ]; then
+            echo "::notice::dev already at $T"
+            echo "target=$T" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rc=0
+          git merge-base --is-ancestor "$D" "$T" || rc=$?
+          case "$rc" in
+            0)
+              git push --force-with-lease="refs/heads/dev:$D" origin "$T:refs/heads/dev"
+              echo "target=$T" >> "$GITHUB_OUTPUT"
+              ;;
+            1)
+              echo "::error::dev ($D) has commits not on main. A squash or rebase merge does not make them ancestors. A human: (1) confirms their changes are on main (git log origin/main..$D; git diff $D origin/main), then (2) runs git push --force-with-lease=refs/heads/dev:$D origin origin/main:refs/heads/dev."
+              exit 1
+              ;;
+            *)
+              echo "::error::ancestry check failed"
+              exit 1
+              ;;
+          esac
+
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [sync, check]
+    if: needs.sync.outputs.target != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Publish dev-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/dev-publish.sh "${{ needs.sync.outputs.target }}"
