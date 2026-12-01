@@ -42,7 +42,8 @@ title="Dev build ${TARGET::7} (after v${version})"
 notes="Rolling prerelease built from \`dev\` at ${TARGET}. It is replaced on every push to dev. Install with \`paseo plugin install github:${GITHUB_REPOSITORY} --ref dev-latest\`. For a stable version use the latest release."
 
 if err=$(gh release view dev-latest --repo "$GITHUB_REPOSITORY" 2>&1 >/dev/null); then
-  gh release edit dev-latest --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --prerelease
+  # Deleting the tag turns the release into a draft, which an edit alone would leave hidden.
+  gh release edit dev-latest --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --prerelease --draft=false
 elif grep -q "release not found" <<<"$err"; then
   gh release create dev-latest --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --prerelease --verify-tag
 else
