@@ -16,6 +16,7 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,9 +37,17 @@ jobs:
             exit 1
           fi
 
+      - name: Changelog section exists
+        run: |
+          if ! node scripts/release.mjs notes "${GITHUB_REF_NAME}" > /dev/null; then
+            echo "::error::CHANGELOG.md has no non-empty section for ${GITHUB_REF_NAME}. Do not move this tag. Add the section and release the next patch version."
+            exit 1
+          fi
+
   publish:
     needs: [check, verify]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -47,8 +56,18 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          set -euo pipefail
+          node scripts/release.mjs notes "${GITHUB_REF_NAME}" > "${RUNNER_TEMP}/notes.md"
+          # The generated PR list starts at the last published stable release below this tag.
+          list=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isDraft,isPrerelease) || { echo "::error::release list lookup failed"; exit 1; }
+          prev=$(printf '%s' "$list" | node -e 'const cur=process.argv[1].slice(1).split(".").map(Number);const cmp=(a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2];const r=JSON.parse(require("fs").readFileSync(0,"utf8")).filter(x=>!x.isDraft&&!x.isPrerelease&&/^v\d+\.\d+\.\d+$/.test(x.tagName)).map(x=>[x.tagName,x.tagName.slice(1).split(".").map(Number)]).filter(x=>cmp(x[1],cur)<0).sort((a,b)=>cmp(a[1],b[1]));process.stdout.write(r.length?r[r.length-1][0]:"")' "${GITHUB_REF_NAME}")
+          start=()
+          if [ -n "$prev" ]; then start=(--notes-start-tag "$prev"); fi
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
-            --generate-notes \
+            --notes-file "${RUNNER_TEMP}/notes.md" \
+            --generate-notes "${start[@]}" \
             --verify-tag
