@@ -39,6 +39,10 @@ const CHANGELOG = `# Changelog
 [Unreleased]: https://github.com/o/r/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/o/r/releases/tag/v0.2.0
 `;
+const RELEASED_MANIFEST = {
+  id: "my-plugin",
+  media: ["assets/screenshots/a.png", "assets/screenshots/b.png"],
+};
 const RELEASED = `## [Unreleased]\n\n## [0.3.0] - 2026-12-01\n\n- a new thing\n`;
 
 const success = (stdout = "") => ({ code: 0, stdout, stderr: "", timedOut: false, enoent: false });
@@ -63,12 +67,13 @@ const pr = (overrides = {}) => ({
  * A fake io. `script` is a list of [command prefix, result | result[] | function] checked before
  * the happy-path defaults; a list is consumed one call at a time, repeating its last entry.
  */
-function fakeIo({ script = [], files = {}, lockError, interruptAt } = {}) {
+function fakeIo({ script = [], files = {}, lockError, interruptAt, http } = {}) {
   const state = { branch: "main", head: HEAD };
   const log = [];
   const calls = [];
   const out = [];
   const err = [];
+  const fetched = [];
   const disk = {
     "package.json": PACKAGE,
     "package-lock.json": LOCK,
@@ -93,6 +98,7 @@ function fakeIo({ script = [], files = {}, lockError, interruptAt } = {}) {
     ["git merge-base", () => success()],
     [`git show ${TARGET}:package.json`, () => success(PACKAGE.replace("0.2.0", "0.3.0"))],
     [`git show ${TARGET}:CHANGELOG.md`, () => success(CHANGELOG.replace("## [Unreleased]\n\n- a new thing\n", RELEASED))],
+    [`git show ${COMMIT}:paseo-plugin.json`, () => success(JSON.stringify(RELEASED_MANIFEST))],
     ["gh pr create", () => success("https://github.com/o/r/pull/7\n")],
     ["gh pr list", () => success(JSON.stringify([pr({ state: "MERGED" })]))],
   ];
@@ -126,12 +132,16 @@ function fakeIo({ script = [], files = {}, lockError, interruptAt } = {}) {
       if (++checkpoints === interruptAt) throw new Failure("interrupted by SIGINT");
     },
     today: () => "2026-12-01",
+    async http(url) {
+      fetched.push(url);
+      return http ? http(url) : { status: 200, contentType: "image/png" };
+    },
     out: (line) => out.push(line),
     err: (line) => err.push(line),
   };
   const mutations = () =>
     log.filter((l) => /^(write |git (switch|add|commit|push|tag)\b|gh pr create)/.test(l));
-  return { io, log, calls, out, err, disk, state, mutations };
+  return { io, log, calls, out, err, disk, state, mutations, fetched };
 }
 
 async function release(argv, options) {
@@ -617,5 +627,105 @@ describe("node io", () => {
     });
     expect(run("node", ["-e", "setTimeout(() => {}, 10000)"], { timeoutMs: 200 }).timedOut).toBe(true);
     expect(run("definitely-not-a-command", []).enoent).toBe(true);
+  });
+});
+
+describe("registry", () => {
+  const REGISTRY = ["registry", COMMIT];
+  const raw = (name) => `https://raw.githubusercontent.com/o/r/${COMMIT}/assets/screenshots/${name}.png`;
+
+  it("prints the record for the commit and checks every URL", async () => {
+    const result = await release(REGISTRY);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      id: "o/my-plugin",
+      artifact: { kind: "git", remote: "https://github.com/o/r.git", commit: COMMIT },
+      repository: { url: "https://github.com/o/r", commit: COMMIT },
+      listing: { media: [raw("a"), raw("b")] },
+    });
+    expect(result.fetched).toEqual([raw("a"), raw("b")]);
+    expect(result.stderr).toContain("release: submit this listing by hand:");
+    expect(result.stderr).toContain("getpaseo/plugins");
+    expect(result.log).toEqual([
+      "git remote get-url origin",
+      "git fetch origin main",
+      `git merge-base --is-ancestor ${COMMIT} origin/main`,
+      `git show ${COMMIT}:paseo-plugin.json`,
+    ]);
+  });
+
+  it("never locks or runs gh", async () => {
+    const { log } = await release(REGISTRY);
+    expect(log.some((line) => line === "lock" || line.startsWith("gh"))).toBe(false);
+  });
+
+  it.each([[["registry"]], [["registry", COMMIT, "extra"]]])("shows usage for %j", async (argv) => {
+    const result = await release(argv);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("usage: release.mjs");
+    expect(result.log).toEqual([]);
+  });
+
+  it.each(["abc1234", COMMIT.toUpperCase(), `${COMMIT}0`, "v0.3.0"])("rejects %s without running anything", async (sha) => {
+    const result = await release(["registry", sha]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("registry needs a full commit sha");
+    expect(result.log).toEqual([]);
+  });
+
+  it("rejects --submit as unavailable", async () => {
+    const result = await release([...REGISTRY, "--submit"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("--submit is not available");
+    expect(result.log).toEqual([]);
+  });
+
+  it.each([
+    ["not on main", failure(1), `${COMMIT} is not on origin/main`],
+    ["a failed ancestry check", failure(128), "ancestry check failed"],
+    ["a timeout", timeout(), "ancestry check failed"],
+  ])("exits 1 when the commit is %s, before any request", async (_name, ancestry, message) => {
+    const result = await release(REGISTRY, { script: [["git merge-base", ancestry]] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(result.fetched).toEqual([]);
+  });
+
+  it.each([
+    ["not JSON", success("{")],
+    ["unreadable", failure(128, "bad object")],
+  ])("exits 1 when the manifest at the commit is %s", async (_name, shown) => {
+    const result = await release(REGISTRY, { script: [[`git show ${COMMIT}:paseo-plugin.json`, shown]] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`paseo-plugin.json at ${COMMIT}`);
+    expect(result.stdout).toBe("");
+  });
+
+  it("exits 1 for a commit from before the screenshots were listed", async () => {
+    const script = [[`git show ${COMMIT}:paseo-plugin.json`, success('{"id":"my-plugin","media":[]}')]];
+    const result = await release(REGISTRY, { script });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`paseo-plugin.json at ${COMMIT} has no media`);
+    expect(result.fetched).toEqual([]);
+  });
+
+  it("exits 8 with one line per failing URL and prints nothing", async () => {
+    const http = (url) => (url === raw("a") ? { status: 404, contentType: "text/plain" } : { error: "timeout" });
+    const result = await release(REGISTRY, { http });
+    expect(result.code).toBe(8);
+    expect(result.stdout).toBe("");
+    expect(result.err).toEqual([`release: ${raw("a")} returned 404 text/plain`, `${raw("b")} returned timeout`]);
+  });
+
+  it("exits 8 when a URL is not a PNG", async () => {
+    const http = () => ({ status: 200, contentType: "text/html" });
+    expect((await release(REGISTRY, { http })).code).toBe(8);
+  });
+
+  it("redacts credentials in the origin URL", async () => {
+    const url = "https://x:ghp_FAKESECRET1234567890abcd@gitlab.com/o/r";
+    const result = await release(REGISTRY, { script: [["git remote get-url", success(url)]] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).not.toContain("FAKESECRET");
   });
 });
