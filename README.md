@@ -15,7 +15,7 @@ Sample data only.
 
 | Sidebar tree | Workspace menu | Profiles screen |
 | --- | --- | --- |
-| ![Sidebar tree grouped by profile](docs/screenshots/sidebar-tree.png) | ![Right click menu on a workspace](docs/screenshots/workspace-menu.png) | ![Profiles screen with assignment list](docs/screenshots/profiles-screen.png) |
+| ![Sidebar tree grouped by profile](assets/screenshots/sidebar-tree.png) | ![Right click menu on a workspace](assets/screenshots/workspace-menu.png) | ![Profiles screen with assignment list](assets/screenshots/profiles-screen.png) |
 
 ## Install
 

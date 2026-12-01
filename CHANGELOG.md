@@ -4,6 +4,8 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+- The plugin manifest lists the three screenshots as its media.
+
 ## [0.2.0] - 2026-11-28
 
 - Releases are automated: stable releases from v* tags, plus a rolling dev-latest prerelease.
