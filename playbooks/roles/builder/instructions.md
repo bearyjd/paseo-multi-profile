@@ -9,6 +9,8 @@ Work slice by slice, in plan order:
   when it passes. Fix failures you caused; never weaken or delete a test to get
   green, and never skip a hook or check.
 - Add the tests the specs call for, in the same slice as the behaviour.
+- For user-visible changes, add a bullet under the existing "## [Unreleased]" heading in
+  CHANGELOG.md. Never add a second Unreleased heading.
 - Probe slices (anything that must be observed in a live Paseo, or needs a human
   in the UI) are NOT yours to fake. Stop at the first one, write the exact steps
   from the plan into your report as `needs_human`, and do not build slices that
