@@ -629,6 +629,12 @@ Divergence message:
 
 The force-with-lease in step (2) is the documented, ancestry-resetting recovery, and dev never gets direct pushes after this.
 
+Added after the S5-2 run on 2026-12-01: a direct push to dev also runs dev-release.yml, which moves dev-latest to that commit. Resetting dev alone then leaves publishing refusing with `are unrelated`. So when dev-latest is not an ancestor of main, sync prints a second error:
+
+```
+::error::dev-latest ($L) is not on main either, so publishing would refuse to move it. After step (2), a human runs git push --force-with-lease=refs/tags/dev-latest:$L origin origin/main:refs/tags/dev-latest, then gh workflow run dev-sync.yml --ref main.
+```
+
 README.md:31 Dev bullet text:
 
 > **Dev:** `dev` follows `main` automatically; each merge to main moves the `dev-latest` tag and refreshes one rolling prerelease. Install with `paseo plugin install github:bearyjd/paseo-multi-profile --ref dev-latest`. Do not push to dev directly; sync stops until a maintainer resets dev to main. If dev-latest looks stale, run `gh workflow run dev-sync.yml --ref main`.
@@ -679,7 +685,7 @@ Under path B, S5-1, S5-2, S5-4, S5-5, S5-7 and S5-8 are deferred to the path A P
 - **S5-2:**
   1. Push D to dev only, then squash-merge D's change to main.
   2. sync fails with `has commits not on main`, and dev is still D.
-  3. Run the printed recovery. Then `gh workflow run dev-sync.yml --ref main`, and S5-1 holds.
+  3. Run the printed recovery, including the dev-latest command when it is printed. The Dev release run started by step (2) is expected to fail with `are unrelated`. Then `gh workflow run dev-sync.yml --ref main`, and S5-1 holds.
 - **S5-3:** make publish fail after the tag move once (for example, revoke `contents: write` on the release step on the fork), then rerun failed jobs. S5-1 holds.
 - **S5-4 (cancelled newest event):**
   1. Merge A. While A's run is in progress, merge C, so C's run is pending.

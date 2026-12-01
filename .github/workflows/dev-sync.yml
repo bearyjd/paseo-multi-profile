@@ -58,6 +58,11 @@ jobs:
               ;;
             1)
               echo "::error::dev ($D) has commits not on main. A squash or rebase merge does not make them ancestors. A human: (1) confirms their changes are on main (git log origin/main..$D; git diff $D origin/main), then (2) runs git push --force-with-lease=refs/heads/dev:$D origin origin/main:refs/heads/dev."
+              # A direct push to dev also publishes it, which leaves dev-latest off main.
+              L=$(git ls-remote origin refs/tags/dev-latest | cut -f1) || L=""
+              if [ -n "$L" ] && ! git merge-base --is-ancestor "$L" "$T"; then
+                echo "::error::dev-latest ($L) is not on main either, so publishing would refuse to move it. After step (2), a human runs git push --force-with-lease=refs/tags/dev-latest:$L origin origin/main:refs/tags/dev-latest, then gh workflow run dev-sync.yml --ref main."
+              fi
               exit 1
               ;;
             *)
