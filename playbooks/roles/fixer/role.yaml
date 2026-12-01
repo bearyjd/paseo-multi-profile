@@ -1,0 +1,3 @@
+title: Fixer
+readonly: false
+agent: { provider: claude, thinking: high }

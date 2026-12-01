@@ -1,0 +1,107 @@
+title: Test on a live Paseo
+description: Writes a manual checklist for a pushed ref, installs it as the -dev plugin after your approval, reads the logs, records your pass or fail, then puts the -dev plugin back on a ref you choose. Server hooks run on your real daemon.
+
+inputs:
+  ref:
+    type: string
+    required: true
+    description: Branch, tag or full commit on origin to test
+  plugin_id:
+    type: string
+    default: paseo-multi-profile-dev
+    description: Installed plugin to replace; must end in -dev
+  restore_ref:
+    type: string
+    default: main
+    description: Ref the -dev plugin returns to afterwards
+
+outputs:
+  observations: { type: string }
+
+steps:
+  - id: checklist
+    title: Write the test checklist
+    role:
+      name: live-tester
+      prompt: |
+        Ref under test: {{ inputs.ref }} (fetch it, then compare with origin/main).
+
+        Return `checklist` and `hook_risk`: which server hooks changed and what a
+        failure in each would break on a live daemon.
+    inputs: [ref]
+    outputs:
+      checklist: { type: string }
+      hook_risk: { type: string }
+
+  - id: install_gate
+    title: Install on this daemon?
+    needs: [checklist]
+    gate:
+      question: |
+        Install {{ playbook.inputs.ref }} as {{ playbook.inputs.plugin_id }} on this daemon? It is trusted, unsandboxed code.
+        If it breaks agents, run: paseo plugin disable {{ playbook.inputs.plugin_id }}
+
+        Hook risk:
+        {{ steps.checklist.outputs.hook_risk }}
+
+        Checklist:
+        {{ steps.checklist.outputs.checklist }}
+      choices:
+        install: { label: Install }
+        stop: { label: Stop, color: danger }
+    on:
+      stop: fail
+
+  - id: install
+    title: Install the ref
+    needs: [install_gate]
+    script: { run: install-plugin.sh }
+    inputs: [ref, plugin_id]
+    outputs:
+      previous_commit: { type: string }
+      installed_commit: { type: string }
+    timeout: 10m
+
+  - id: observe
+    title: Read the plugin logs
+    needs: [install]
+    role:
+      name: live-tester
+      prompt: |
+        Plugin: {{ inputs.plugin_id }} at {{ inputs.installed_commit }}
+
+        Checklist:
+        {{ inputs.checklist }}
+
+        Read the logs. Return `observations`.
+    inputs: [plugin_id, installed_commit, checklist]
+    outputs:
+      observations: { type: string }
+
+  - id: verify_gate
+    title: Did it pass?
+    needs: [observe]
+    gate:
+      question: |
+        Run the checklist in the app.
+
+        {{ steps.checklist.outputs.checklist }}
+
+        Logs so far:
+        {{ steps.observe.outputs.observations }}
+      choices:
+        passed: { label: Passed, comment: optional }
+        failed: { label: Failed (read logs again), comment: required }
+        give_up: { label: Give up and restore, comment: required, color: danger }
+    on:
+      failed: { goto: observe, max_loops: 3 }
+      give_up: complete
+
+  - id: restore
+    title: Put the dev plugin back
+    needs: [verify_gate]
+    script: { run: install-plugin.sh }
+    inputs:
+      ref: "{{ playbook.inputs.restore_ref }}"
+      plugin_id: "{{ playbook.inputs.plugin_id }}"
+    timeout: 10m

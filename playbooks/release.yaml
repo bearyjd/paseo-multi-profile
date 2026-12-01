@@ -1,0 +1,125 @@
+title: Cut a release
+description: Audits what merged against the CHANGELOG, then runs release:prepare, waits for CI, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace).
+
+inputs:
+  bump:
+    type: string
+    default: patch
+    description: patch, minor, major, or an exact version such as 0.3.0
+
+outputs:
+  release_url: { type: string }
+
+steps:
+  - id: preflight
+    title: Check main is ready
+    script: { run: release-preflight.sh }
+    outputs:
+      unreleased: { type: string }
+      last_tag: { type: string }
+    timeout: 5m
+
+  - id: audit
+    title: Audit the release contents
+    needs: [preflight]
+    role:
+      name: release-auditor
+      prompt: |
+        Requested bump: {{ inputs.bump }}
+        Last release tag: {{ inputs.last_tag }}
+
+        Unreleased section of CHANGELOG.md:
+        {{ inputs.unreleased }}
+
+        Return `release_audit`.
+    inputs: [bump, last_tag, unreleased]
+    outputs:
+      release_audit: { type: string }
+
+  - id: prepare_gate
+    title: Prepare the release?
+    needs: [audit]
+    gate:
+      question: |
+        Bump: {{ playbook.inputs.bump }}
+
+        {{ steps.audit.outputs.release_audit }}
+
+        Prepare pushes a release branch and opens its pull request. If entries are
+        missing, stop, land them on main (for example with Ship a change), and start again.
+      choices:
+        prepare: { label: Prepare the release PR }
+        recheck: { label: Audit again, comment: required }
+        stop: { label: Stop, color: danger }
+    on:
+      recheck: { goto: audit, max_loops: 2 }
+      stop: fail
+
+  - id: prepare
+    title: Open the release pull request
+    needs: [prepare_gate]
+    script: { run: release-prepare.sh }
+    inputs: [bump]
+    outputs:
+      version: { type: string }
+      pr_url: { type: string }
+      pr_number: { type: number }
+      head_sha: { type: string }
+    timeout: 10m
+
+  - id: ci
+    title: Wait for CI
+    needs: [prepare]
+    script: { run: wait-ci.sh, poll: 1m }
+    inputs: [pr_number, head_sha]
+    outcomes: [green, red]
+    timeout: 30m
+    on:
+      red: fail
+
+  - id: merge_gate
+    title: Merge the release PR?
+    needs: [ci]
+    gate:
+      question: "CI passed on {{ steps.prepare.outputs.pr_url }} (version {{ steps.prepare.outputs.version }}). Merge it?"
+      choices:
+        merge: { label: Merge }
+        stop: { label: Stop, color: danger }
+    on:
+      stop: fail
+
+  - id: merge
+    title: Merge the release PR
+    needs: [merge_gate]
+    script: { run: merge-pr.sh }
+    inputs: [pr_number, head_sha]
+    outputs:
+      merge_commit: { type: string }
+    timeout: 5m
+
+  - id: tag_gate
+    title: Tag and publish?
+    needs: [merge]
+    gate:
+      question: "Merged as {{ steps.merge.outputs.merge_commit }}. Pushing tag v{{ steps.prepare.outputs.version }} publishes the release. A pushed tag is never moved."
+      choices:
+        tag: { label: Tag and publish }
+        by_hand: { label: I will tag by hand }
+    on:
+      by_hand: end
+
+  - id: tag
+    title: Push the version tag
+    needs: [tag_gate]
+    script: { run: release-tag.sh }
+    inputs: [version]
+    timeout: 5m
+
+  - id: published
+    title: Wait for the GitHub Release
+    needs: [tag]
+    script: { run: wait-release.sh, poll: 1m }
+    inputs: [version]
+    outputs:
+      release_url: { type: string }
+    timeout: 30m
