@@ -4,6 +4,7 @@
 //   lock() => release function; throws Failure (exit 5) when another run holds the lock
 //   checkpoint()  resolves, or rejects if the run was interrupted
 //   today() => "YYYY-MM-DD"
+//   http(url) => { status, contentType } or { error }  (a HEAD request)
 //   out(line), err(line)
 import {
   ChangelogError,
@@ -15,6 +16,7 @@ import {
   unreleasedBody,
 } from "./changelog.mjs";
 import { Failure } from "./failure.mjs";
+import { ListingError, checkMediaResponse, listingMedia, registryRecord } from "./registry-listing.mjs";
 import {
   LookupError,
   matchPrs,
@@ -28,7 +30,7 @@ import {
 } from "./release-core.mjs";
 
 export const USAGE =
-  "usage: release.mjs notes <vX.Y.Z> | lint | prepare <patch|minor|major|X.Y.Z> | tag <X.Y.Z> [--commit <sha>]";
+  "usage: release.mjs notes <vX.Y.Z> | lint | prepare <patch|minor|major|X.Y.Z> | tag <X.Y.Z> [--commit <sha>] | registry <sha>";
 
 const NETWORK_TIMEOUT_MS = 60_000;
 const LOCAL_TIMEOUT_MS = 15_000;
@@ -378,7 +380,55 @@ async function tagCommand(args, io) {
   });
 }
 
-const commands = { notes, lint: lintCommand, prepare, tag: tagCommand };
+const REGISTRY_HELP =
+  "open a pull request that updates plugins/<owner>/<slug>.json in getpaseo/plugins, or a new submission issue (see https://github.com/getpaseo/plugins#submit-a-plugin)";
+
+/** Prepares the registry record update for a release commit. It changes nothing, submits nothing. */
+async function registry(args, io) {
+  const [sha, ...rest] = args;
+  if (rest.includes("--submit")) {
+    throw new Failure("--submit is not available: the registry takes updates by pull request or issue");
+  }
+  if (sha === undefined || rest.length > 0) throw new Failure(USAGE);
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Failure("registry needs a full commit sha");
+
+  const { git, repository, fetchMain, run } = tools(io);
+  const repo = repository();
+  fetchMain();
+  const ancestry = run("git", ["merge-base", "--is-ancestor", sha, "origin/main"]);
+  if (!ok(ancestry)) {
+    const notOnMain = ancestry.code === 1 && !ancestry.timedOut;
+    throw new Failure(notOnMain ? `${sha} is not on origin/main` : "ancestry check failed");
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(git(["show", `${sha}:paseo-plugin.json`]));
+  } catch (error) {
+    throw new Failure(`paseo-plugin.json at ${sha}: ${error.message}`);
+  }
+  let record;
+  try {
+    const media = listingMedia(manifest, { owner: repo.owner, repo: repo.repo, sha });
+    record = registryRecord(manifest, { owner: repo.owner, repo: repo.repo, sha, media });
+  } catch (error) {
+    if (!(error instanceof ListingError)) throw error;
+    throw new Failure(error.message);
+  }
+
+  const problems = [];
+  for (const url of record.listing.media) {
+    const problem = checkMediaResponse(url, await io.http(url));
+    if (problem) problems.push(problem);
+  }
+  if (problems.length > 0) throw new Failure(problems[0], 8, problems.slice(1));
+
+  io.out(JSON.stringify(record, null, 2));
+  io.err(`release: submit this listing by hand: ${REGISTRY_HELP}`);
+  return 0;
+}
+
+const commands = { notes, lint: lintCommand, prepare, tag: tagCommand, registry };
 
 /** Runs one subcommand and returns its exit code. */
 export async function main([name = "", ...args], io) {

@@ -20,7 +20,8 @@
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
     "release:prepare": "node scripts/release.mjs prepare",
-    "release:tag": "node scripts/release.mjs tag"
+    "release:tag": "node scripts/release.mjs tag",
+    "release:registry": "node scripts/release.mjs registry"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.17.4",

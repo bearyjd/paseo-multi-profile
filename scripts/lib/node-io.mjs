@@ -88,6 +88,18 @@ export function createIo(root) {
       if (interrupted) throw new Failure(`interrupted by ${interrupted}`);
     },
     today: () => new Date().toISOString().slice(0, 10),
+    async http(url) {
+      try {
+        const response = await fetch(url, {
+          method: "HEAD",
+          redirect: "error",
+          signal: AbortSignal.timeout(30_000),
+        });
+        return { status: response.status, contentType: response.headers.get("content-type") ?? "" };
+      } catch (error) {
+        return { error: error.name === "TimeoutError" ? "timeout" : error.message };
+      }
+    },
     out: (line) => console.log(line),
     err: (line) => console.error(line),
   };

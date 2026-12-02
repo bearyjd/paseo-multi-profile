@@ -69,3 +69,17 @@ Run in the same scratch repository with real `gh` 2.46.0.
 - **S4-3: pass.** With local `v9.9.9` at `b42c3b7` and origin's at `f979c26`, `release:tag -- 9.9.9 --commit b42c3b7…` exited 7 and left origin's tag unchanged.
 - Also seen: prepare off `main` exited 1; prepare with the release branch present exited 1; tag before the merge exited 6.
 - The `v0.2.1` tag started `release.yml` (run 46340418562): `check`, `verify` and `publish` succeeded on the v7 actions. `dev-release.yml` has still not run on v7.
+
+## S6.1 step 1: how a listing reaches the registry
+
+Read on 2026-12-01 from `@getpaseo/protocol` 0.18.1 (`plugin-registry.js`), the public index at `https://plugins.paseo.sh/index.json`, and the README of `getpaseo/plugins` (the registry repository).
+
+- The default registry is `https://plugins.paseo.sh`, generated from `getpaseo/plugins`. Each plugin is a record, `plugins/<owner>/<slug>.json`, that pins a Git commit or an npm artifact. A maintainer reviews every change.
+- **This plugin is already listed** as `bearyjd/paseo-multi-profile`. Its record pins v0.1.1 (`588a8c1`) and has a `listing.media` override with three raw URLs pinned to `3a7be9c`. Those URLs name a commit, so moving the screenshots in S6 does not break them.
+- **Git updates are manual.** Until someone updates the pin, registry installs stay on that commit: a new release does not reach registry users by itself. The README names two ways: open a new submission issue with the reference, or propose a new commit in the existing record by pull request.
+- The registry resolves relative manifest `media` to URLs for the pinned commit, and a record's `listing.media` overrides the manifest per field.
+- There is no submission API. Submitting means a pull request or issue on a repository this project does not own.
+
+**Branch taken: print-only.** `npm run release:registry -- <sha>` prints the record fields to set (`id`, `artifact`, `repository`, `listing.media`) and the line `release: submit this listing by hand: ...`. `--submit` is rejected. An automatic submission would open a pull request on someone else's repository, so it is left to a person.
+
+Differences from the spec's sketch: the printed object carries the pins, because the update is a change of the pinned commit, and the id is the registry id (`<owner>/<manifest id>`). Because the pin only moves when someone updates it, the step belongs after every stable release, not only after one that changes the screenshots.
