@@ -1,5 +1,5 @@
 title: Ship a change
-description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials, so they refuse to run when playbooks/ or paseo.json differ from origin/<base> (start with allow_script_changes=yes after reviewing them), and npm run check runs the branch's own code before you approve anything, so start it only on code you trust.
+description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust.
 
 inputs:
   summary:
@@ -77,6 +77,8 @@ steps:
     outputs:
       tree: { type: string }
       files: { type: string }
+      commits: { type: string }
+      extra_files: { type: string }
       approved_branch: { type: string }
       approved_head: { type: string }
     timeout: 5m
@@ -93,11 +95,14 @@ steps:
         Files to be published:
         {{ inputs.files }}
 
+        Commits to be pushed:
+        {{ inputs.commits }}
+
         Review dispositions:
         {{ inputs.review_dispositions }}
 
         Return `pr_title`, `commit_message` and `pr_body`.
-    inputs: [summary, base, files, review_dispositions]
+    inputs: [summary, base, files, commits, review_dispositions]
     outputs:
       pr_title: { type: string }
       commit_message: { type: string }
@@ -110,8 +115,14 @@ steps:
       question: |
         {{ steps.describe.outputs.pr_title }}
 
-        Files:
+        Files (the list may be cut short):
         {{ steps.snapshot.outputs.files }}
+
+        Commits that will be pushed:
+        {{ steps.snapshot.outputs.commits }}
+
+        Files touched by those commits but absent from the final diff (added then removed, or reverted):
+        {{ steps.snapshot.outputs.extra_files }}
 
         Dispositions (read the needs-human items):
         {{ steps.reconcile.outputs.review_dispositions }}

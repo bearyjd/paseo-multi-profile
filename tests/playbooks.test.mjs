@@ -28,6 +28,19 @@ describe("playbooks", () => {
     expect(stray).toEqual([]);
   });
 
+  // The restore cannot be made atomic without paseo support: the limit has to stay written down
+  // where the person starting the run reads it, and next to the code.
+  it("state the restore's check-then-update window as a known limit", () => {
+    const live = playbooks.find(({ name }) => name === "live-test.yaml");
+    expect(live.doc.description).toMatch(/Known limit\./);
+    expect(live.doc.description).toMatch(/separate calls/);
+    expect(live.doc.description).toMatch(/compare-and-swap/);
+    const script = readFileSync(dir + "scripts/install-plugin.sh", "utf8");
+    expect(script).toMatch(/Known limit:/);
+    expect(script).toMatch(/compare-and-swap/);
+    expect(script).not.toMatch(/never overwrites/);
+  });
+
   it("only name scripts that exist and are executable", () => {
     const bad = [];
     for (const { name, step } of steps) {

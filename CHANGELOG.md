@@ -4,7 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
-- Playbook fixes from an adversarial review: the ship approval button reads in full, a successful live-test restore is no longer reported as a failure, CI is green only when the repo's own check passes, merges and installs are pinned to the approved target, and an interrupted release prepare can be resumed.
+- Ship playbook: the approval gate lists every commit and the files a commit touched that the final diff hides, merge commits are refused, and CI counts as green only when the `check` job of the CI workflow succeeded. Merges stay pinned to the approved base and head, also after the merge.
+- Playbook scripts refuse to run when playbooks/, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base> (unless allowed). This catches mistakes and edits by a branch or an agent, not a script that was itself changed to skip the check.
+- Live-test playbook installs the resolved commit, never the branch name. The ref is looked up on origin first and then fetched, and a commit id origin does not have is refused. A successful restore is no longer reported as a failure, including after a restart that repeats it. The restore refuses to overwrite a plugin someone else changed, but a change made between its check and `paseo plugin update` can still be overwritten (a known limit that needs paseo support).
+- Release playbook: an interrupted prepare resumes only a release pull request that matches the requested bump (one commit on the audited main that touches only package.json, package-lock.json and CHANGELOG.md), opens the pull request for a pushed branch that has none, and stops with undo steps if main moved during the prepare. The audit skips newer draft, prerelease and unpublished tags when it finds the last release.
+- Playbook script results stay under 3500 characters so the plugin's 4000-character output limit cannot cut them. Credentials in URLs are hidden in a script's summary, in its output values and in what the paseo, gh, npm, git commit and git push commands it runs print. The script tests fail when jq or git is missing (set SKIP_PLAYBOOK_SCRIPTS=1 to skip on purpose), do not depend on the locale, and check that every script step has a successful run whose outputs are exactly the ones that step declares.
 
 ## [0.2.1] - 2026-12-03
 

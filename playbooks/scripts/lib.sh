@@ -6,14 +6,21 @@ set -euo pipefail
 # Hides credentials in URLs (https://token@host) before text reaches the run history.
 redact() { sed -E 's#(https?://)[^/@[:space:]]+@#\1***@#g'; }
 
+# run_redacted COMMAND...: runs a command with its stdout and stderr (credentials in URLs hidden)
+# on stderr, where the run history keeps them. Its exit status is the command's.
+run_redacted() { "$@" 2>&1 | redact >&2; }
+
 # emit <outcome|""> <summary> [outputs-json]: an empty outcome means the step's first one.
 # Declared outputs must be non-empty strings: use "none" for an empty value.
 emit() {
   local outputs=${3:-} summary
   [ -n "$outputs" ] || outputs='{}'
   summary=$(printf '%s' "$2" | redact)
+  # Every string in the outputs gets the same treatment as the summary (the JSON text itself is
+  # not run through sed, which could cut across two strings).
   jq -cn --arg outcome "$1" --arg summary "$summary" --argjson outputs "$outputs" \
-    '{summary: $summary, outputs: $outputs} + (if $outcome == "" then {} else {outcome: $outcome} end)'
+    '{summary: $summary, outputs: ($outputs | walk(if type == "string" then gsub("(?<scheme>https?://)[^/@\\s]+@"; "\(.scheme)***@") else . end))}
+     + (if $outcome == "" then {} else {outcome: $outcome} end)'
 }
 
 die() {
@@ -67,34 +74,57 @@ secret_names() {
 }
 
 # Scripts run with the daemon's credentials. Refuse to run them from a checkout where the
-# playbooks or paseo.json differ from origin/<base>, unless the run was started with
-# allow_script_changes=yes. This catches edits by a branch, a fixer agent or a mistake; it
-# cannot stop a script that is itself malicious, which would skip this check.
+# playbooks, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base>,
+# unless the run was started with allow_script_changes=yes. This catches edits by a branch, a
+# fixer agent or a mistake; it cannot stop a script that is itself malicious, which would skip
+# this check.
 scripts_unchanged() {
+  local base=${1:-main} changed untracked
+  local -a paths=(playbooks paseo.json package.json package-lock.json tests)
+  # The base is checked even when the guard is skipped: callers pass it on to git fetch.
+  [[ $base =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable base: $base"
   [ "${PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES:-no}" != yes ] || return 0
-  local base=${1:-main} changed
-  git fetch --quiet origin "$base" || die "could not fetch origin/$base"
-  changed=$({ git diff --name-only "origin/$base" -- playbooks paseo.json
-    git ls-files --others --exclude-standard -- playbooks paseo.json; } | sort -u)
+  git fetch --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" || die "could not fetch origin/$base"
+  git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null || die "origin/$base is not a commit after the fetch"
+  changed=$(git diff --name-only "refs/remotes/origin/$base" -- "${paths[@]}") || die "could not compare with origin/$base"
+  untracked=$(git ls-files --others --exclude-standard -- "${paths[@]}") || die "could not list untracked files"
+  changed=$(printf '%s\n%s\n' "$changed" "$untracked" | LC_ALL=C sort -u | sed '/^$/d')
   [ -z "$changed" ] || die "refusing to run: these files differ from origin/$base, and scripts run with the Paseo daemon's credentials:
 $changed
 Review them, then start the run again with allow_script_changes=yes, or update the branch."
 }
 
+# clip MAX TEXT: TEXT unchanged if at most MAX characters, else the first MAX characters,
+# a newline and "... (N more characters omitted)".
+clip() {
+  local max=$1 text=$2
+  if [ "${#text}" -le "$max" ]; then
+    printf '%s' "$text"
+  else
+    printf '%s\n... (%d more characters omitted)' "${text:0:max}" "$((${#text} - max))"
+  fi
+}
+
+# Sets RESOLVED to the commit a branch, tag or full commit names on origin, and makes sure the
+# commit exists here: a commit that is not local is fetched by its id, and the step dies when
+# origin cannot give it (a made-up 40-character id, or a branch deleted since).
 # shellcheck disable=SC2034  # RESOLVED is read by the scripts that source this file
-# Sets RESOLVED to the commit a branch, tag or full commit names on origin.
 resolve_ref() {
   local ref=$1 found
   [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable ref: $ref"
   if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then
     RESOLVED=$ref
-    return
+  else
+    found=$(git ls-remote origin "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}") || die "ls-remote failed"
+    [ -n "$found" ] || die "origin has no branch or tag '$ref' (push it first)"
+    if grep -q $'\trefs/heads/' <<<"$found" && grep -q $'\trefs/tags/' <<<"$found"; then
+      die "'$ref' is both a branch and a tag on origin"
+    fi
+    # An annotated tag lists the tag object and, with ^{}, the commit.
+    RESOLVED=$(awk '/\^\{\}$/ {peeled=$1} NR==1 {first=$1} END {print peeled ? peeled : first}' <<<"$found")
   fi
-  found=$(git ls-remote origin "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}") || die "ls-remote failed"
-  [ -n "$found" ] || die "origin has no branch or tag '$ref' (push it first)"
-  if grep -q $'\trefs/heads/' <<<"$found" && grep -q $'\trefs/tags/' <<<"$found"; then
-    die "'$ref' is both a branch and a tag on origin"
+  if ! git cat-file -e "$RESOLVED^{commit}" 2>/dev/null; then
+    git fetch --quiet origin "$RESOLVED" 2>/dev/null || true
+    git cat-file -e "$RESOLVED^{commit}" 2>/dev/null || die "origin does not have the commit $RESOLVED for '$ref' (not fetched)"
   fi
-  # An annotated tag lists the tag object and, with ^{}, the commit.
-  RESOLVED=$(awk '/\^\{\}$/ {peeled=$1} NR==1 {first=$1} END {print peeled ? peeled : first}' <<<"$found")
 }

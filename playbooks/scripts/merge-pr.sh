@@ -11,11 +11,12 @@ view() { gh pr view "$number" --json state,baseRefName,headRefOid,mergeCommit,ur
 scripts_unchanged "$base"
 pr=$(view) || die "gh pr view failed"
 [ "$(jq -r .headRefOid <<<"$pr")" = "$sha" ] || die "the head moved past the approved $sha; not merging"
+[ "$(jq -r .baseRefName <<<"$pr")" = "$base" ] || die "the pull request targets $(jq -r .baseRefName <<<"$pr") (state $(jq -r .state <<<"$pr")), not the approved $base; not merging"
 if [ "$(jq -r .state <<<"$pr")" != MERGED ]; then
-  [ "$(jq -r .baseRefName <<<"$pr")" = "$base" ] || die "the pull request now targets $(jq -r .baseRefName <<<"$pr"), not the approved $base; not merging"
-  gh pr merge "$number" --merge --match-head-commit "$sha" >&2 || die "gh pr merge failed"
+  run_redacted gh pr merge "$number" --merge --match-head-commit "$sha" || die "gh pr merge failed"
   pr=$(view) || die "merge sent, but gh pr view failed"
   [ "$(jq -r .state <<<"$pr")" = MERGED ] || die "the pull request is not merged yet: $(jq -r .url <<<"$pr")"
+  [ "$(jq -r .baseRefName <<<"$pr")" = "$base" ] || die "merged into $(jq -r .baseRefName <<<"$pr"), not the approved $base (retargeted during the merge): $(jq -r .url <<<"$pr")"
 fi
 
 outputs=$(jq -c '{merge_commit: (.mergeCommit.oid // "unknown")}' <<<"$pr")

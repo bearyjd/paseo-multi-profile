@@ -19,7 +19,8 @@ head=$(git rev-parse HEAD)
 if [ "$head" != "$approved_head" ]; then
   # Allowed only when this script already committed the approved tree on top of the approved head.
   parent=$(git rev-parse -q --verify 'HEAD^' 2>/dev/null || true)
-  { [ "$parent" = "$approved_head" ] && [ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ]; } ||
+  parents=$(git rev-list --parents -n 1 HEAD | wc -w)
+  { [ "$parents" -eq 2 ] && [ "$parent" = "$approved_head" ] && [ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ]; } ||
     die "$branch moved since approval (approved $approved_head, now $head); nothing was committed"
 fi
 
@@ -28,11 +29,11 @@ now=$(worktree_tree)
 git add -A
 [ "$(git write-tree)" = "$tree" ] || die "staged content differs from the approved tree; nothing was committed"
 if [ "$(git rev-parse 'HEAD^{tree}')" != "$tree" ]; then
-  printf '%s\n' "$message" | git commit --quiet -F - >&2 || die "git commit failed"
+  printf '%s\n' "$message" | run_redacted git commit --quiet -F - || die "git commit failed"
 fi
 [ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ] || die "a commit hook changed the content; committed locally, not pushed"
 sha=$(git rev-parse HEAD)
-git push --quiet -u origin "refs/heads/$branch:refs/heads/$branch" >&2 || die "git push failed"
+run_redacted git push --quiet -u origin "refs/heads/$branch:refs/heads/$branch" || die "git push failed"
 
 find_prs() {
   gh pr list --head "$branch" --base "$base" --state open --limit 100 \
@@ -41,7 +42,7 @@ find_prs() {
 prs=$(find_prs) || die "pushed $sha, but the pull request lookup failed"
 note="reused the open pull request (its title and body were not changed)"
 if [ "$(jq length <<<"$prs")" -eq 0 ]; then
-  printf '%s\n' "$body" | gh pr create --base "$base" --head "$branch" --title "$title" --body-file - >&2 ||
+  printf '%s\n' "$body" | run_redacted gh pr create --base "$base" --head "$branch" --title "$title" --body-file - ||
     die "pushed $sha, but gh pr create failed"
   prs=$(find_prs) || die "pull request created, but the lookup failed"
   note="opened a pull request"

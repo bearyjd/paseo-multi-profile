@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # Points a -dev install of this plugin at a ref of origin and verifies the daemon runs that commit.
 # With PLAYBOOK_INPUT_EXPECT_COMMIT it first checks the plugin still runs that commit, so a restore
-# never overwrites an install someone else changed.
+# does not overwrite an install someone else changed. If the plugin already runs the target commit
+# (a restart repeated a step that had worked) it succeeds without touching the plugin.
+#
+# Known limit: the commit check and `paseo plugin update` are two separate calls, so an install
+# changed by someone else between them can still be overwritten. The check is repeated right before
+# the update to keep that window as short as it can be. Closing it needs paseo to offer a
+# compare-and-swap update (update only if the plugin is still at commit X).
 . "$(dirname "$0")/lib.sh"
 
 ref=${PLAYBOOK_INPUT_REF:?}
@@ -23,13 +29,23 @@ if [ -n "$before" ]; then
   [ "$(normal "$(jq -r '.remote // ""' <<<"$before")")" = "$(normal "$remote")" ] ||
     die "plugin $id is not a Git install of this repository's origin; not touching it"
   previous=$(jq -r '.commit // ""' <<<"$before")
+  if [ "$previous" = "$commit" ] && [ "$(jq -r '.status // "missing"' <<<"$before")" = running ]; then
+    # Already there: this step ran before and its result was lost. The earlier commit is not known.
+    emit "" "$id already runs $commit" "$(jq -cn --arg commit "$commit" '{previous_commit: "unknown (already at target)", installed_commit: $commit}')"
+    exit 0
+  fi
   if [ -n "$expect" ] && [ "$previous" != "$expect" ]; then
     die "$id runs ${previous:-nothing}, not the $expect this run installed: someone changed it. Not touching it."
   fi
-  paseo plugin update "$id" --ref "$ref" --json >&2 || die "paseo plugin update failed"
+  # Read it again right before the update: this is the narrowest window without paseo support.
+  if [ -n "$expect" ]; then
+    now=$(entry) || die "paseo plugin ls failed"
+    [ "$(jq -r '.commit // ""' <<<"$now")" = "$expect" ] || die "$id changed while this step ran: someone changed it. Not touching it."
+  fi
+  run_redacted paseo plugin update "$id" --ref "$commit" --json || die "paseo plugin update failed"
 else
   [ -z "$expect" ] || die "$id is not installed, but this run expected it at $expect"
-  paseo plugin install "$remote" --id "$id" --ref "$ref" --json >&2 || die "paseo plugin install failed"
+  run_redacted paseo plugin install "$remote" --id "$id" --ref "$commit" --json || die "paseo plugin install failed"
 fi
 
 after=$(entry) || die "paseo plugin ls failed after the change"

@@ -16,9 +16,18 @@ case "$1 $2" in
       '[{number: 7, url: "https://github.com/o/r/pull/7", isCrossRepository: false, headRefName: $h, headRefOid: $sha}]' >"$FAKE/prs.json"
     echo https://github.com/o/r/pull/7 ;;
   "pr view") out view.json ;;
-  "pr merge") jq '.state = "MERGED" | .mergeCommit = {oid: "abc"}' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json" ;;
+  "pr merge") jq '.state = "MERGED" | .mergeCommit = {oid: "abc"}' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
+    # A merge that retargets the PR on the way (the file is set by the test).
+    if [ -f "$FAKE/merge-retargets" ]; then jq '.baseRefName = "dev"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"; fi ;;
   "run list") out runs.json ;;
-  "release view") out release.json ;;
+  "release view")
+    if [ -f "$FAKE/release_error" ]; then cat "$FAKE/release_error" >&2; exit 1; fi
+    if [[ " $* " == *" --json isDraft,isPrerelease "* ]]; then
+      # Preflight asks about one tag: only the releases listed in releases.json exist.
+      found=$(jq -c --arg t "$3" '[.[] | select(.tagName == $t)] | first // empty' "$FAKE/releases.json")
+      if [ -z "$found" ]; then echo "release not found" >&2; exit 1; fi
+      echo "$found"
+    else out release.json; fi ;;
   "release list") out releases.json ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac

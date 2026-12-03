@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Fake paseo for tests/playbook-scripts/harness.sh: `plugin ls|update|install` on $FAKE/plugins.json.
 echo "paseo $*" >> "$FAKE/log"
+# The harness can make paseo print a message (to stderr) and fail, like a real paseo that cannot reach the remote.
+if [ "$2" = update ] || [ "$2" = install ]; then
+  [ ! -f "$FAKE/paseo_noise" ] || cat "$FAKE/paseo_noise" >&2
+  [ ! -f "$FAKE/paseo_fail" ] || exit 1
+fi
 args=("$@"); ref=""; id=""
 for ((i = 0; i < $#; i++)); do
   case "${args[i]}" in --ref) ref=${args[i + 1]} ;; --id) id=${args[i + 1]} ;; esac
