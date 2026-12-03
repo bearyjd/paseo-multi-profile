@@ -2,8 +2,9 @@
 # Runs release.mjs prepare (release branch, version bump, changelog, PR), then returns to main.
 # Refuses if main moved since the audit. After a restart it adopts the release a previous attempt
 # left behind, but only a release this request would produce: the version the requested bump gives,
-# a single commit on the audited main that touches only package.json, package-lock.json and
-# CHANGELOG.md, with that version in package.json. Either an open pull request, or a pushed branch
+# a single commit on the audited main whose three files are exactly what release.mjs prepare would
+# write from the audited files (writeVersion and rollUnreleased from scripts/lib), except that the
+# release date may differ. Either an open pull request, or a pushed branch
 # whose pull request was never created (the pull request is then opened here).
 #
 # Known limit: release.mjs prepare fetches origin/main itself and is shared code, so main can still
@@ -22,6 +23,17 @@ main_unchanged() {
 }
 main_unchanged || die "main moved since the audit (audited $main_sha, origin/main is $(git rev-parse origin/main), local main is $(git rev-parse refs/heads/main)); start the release again"
 
+# owner/repo of origin, as release.mjs derives it. Every gh call below passes it with --repo, so
+# GH_REPO or a fork/upstream mix cannot send gh to another repository.
+repo_url=$(git remote get-url origin) || die "could not read the origin url"
+# shellcheck disable=SC2016  # the ${...} in the script are JavaScript template literals
+repo=$(node --input-type=module -e '
+  import { parseRepo } from "./scripts/lib/release-core.mjs";
+  const r = parseRepo(process.argv[1]);
+  if (!r) process.exit(1);
+  process.stdout.write(`${r.owner}/${r.repo}`);
+' "$repo_url") || die "cannot parse the origin url as a GitHub repository"
+
 back_to_main() {
   [ "$(git branch --show-current)" = main ] && return 0
   require_clean_tree
@@ -38,8 +50,11 @@ version=$(git show "$main_sha:package.json" | jq -r .version | node --input-type
 branch="release/v$version"
 
 # release_problem SHA: prints why SHA is not the release this request would prepare, or nothing.
+# The commit must be a single commit on the audited main, and its package.json, package-lock.json
+# and CHANGELOG.md must equal what release.mjs prepare writes from the audited files, apart from
+# the date in the new changelog heading. Nothing else may change.
 release_problem() {
-  local sha=$1 parents files pkg
+  local sha=$1 parents files
   parents=$(git rev-list --parents -n 1 "$sha" 2>/dev/null) || { echo "commit $sha is not available locally"; return; }
   [ "$parents" = "$sha $main_sha" ] || { echo "the commit is not a single commit directly on the audited main"; return; }
   # C locale: the order of the names must not depend on the daemon's locale.
@@ -47,11 +62,48 @@ release_problem() {
   [ "$files" = "CHANGELOG.md package-lock.json package.json " ] ||
     [ "$files" = "CHANGELOG.md package.json " ] ||
     { echo "it changes files other than package.json, package-lock.json and CHANGELOG.md ($files)"; return; }
-  pkg=$(git show "$sha:package.json" | jq -r .version 2>/dev/null) || pkg=""
-  [ "$pkg" = "$version" ] || echo "package.json there says version ${pkg:-unknown}, not $version"
+  # shellcheck disable=SC2016  # the ${...} in the script are JavaScript template literals
+  node --input-type=module -e '
+    import { execFileSync } from "node:child_process";
+    import { rollUnreleased } from "./scripts/lib/changelog.mjs";
+    import { writeVersion } from "./scripts/lib/release-core.mjs";
+    const [mainSha, sha, version, repoUrl] = process.argv.slice(1);
+    const show = (rev, name) => {
+      try {
+        return execFileSync("git", ["show", `${rev}:${name}`], { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
+      } catch {
+        return null;
+      }
+    };
+    const problems = [];
+    const check = (name, build) => {
+      const before = show(mainSha, name);
+      const after = show(sha, name);
+      if (before === null || after === null) {
+        if (before !== after) problems.push(`${name} is added or removed`);
+        return;
+      }
+      try {
+        if (build(before, after) !== after) problems.push(`${name} differs from what prepare would write`);
+      } catch (error) {
+        problems.push(`${name}: ${error.message}`);
+      }
+    };
+    check("package.json", (before) => writeVersion(before, version, "package"));
+    check("package-lock.json", (before) => writeVersion(before, version, "lock"));
+    check("CHANGELOG.md", (before, after) => {
+      const escaped = version.replace(/\./g, "\\.");
+      const date = new RegExp(`^## \\[${escaped}\\] - (\\d{4}-\\d{2}-\\d{2})\\r?$`, "m").exec(after)?.[1];
+      if (!date) throw new Error(`no "## [${version}] - date" heading`);
+      return rollUnreleased(before, version, date, repoUrl);
+    });
+    if (problems.length > 0) {
+      process.stdout.write(`it is not the release prepare would write from the audited main (${problems.join("; ")})`);
+    }
+  ' "$main_sha" "$sha" "$version" "https://github.com/$repo" 2>&1 || echo "could not check the contents of $sha"
 }
 
-prs=$(gh pr list --base main --state open --limit 100 --json number,url,headRefName,headRefOid,isCrossRepository \
+prs=$(gh pr list --repo "$repo" --base main --state open --limit 100 --json number,url,headRefName,headRefOid,isCrossRepository \
   --jq '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("release/v")))]') ||
   die "could not list open release pull requests"
 case $(jq length <<<"$prs") in
@@ -87,7 +139,7 @@ if [ -n "$remote" ]; then
     try { process.stdout.write(findSection(readFileSync(0, "utf8"), process.argv[1]).body); }
     catch (error) { process.stderr.write(error.message + "\n"); process.exit(1); }
   ' "$version") || die "no changelog section for $version on $branch"
-  created=$(gh pr create --base main --head "$branch" --title "Release $version" \
+  created=$(gh pr create --repo "$repo" --base main --head "$branch" --title "Release $version" \
     --body "$body
 
 After merge: npm run release:tag -- $version") || die "could not open the pull request for the pushed branch $branch"

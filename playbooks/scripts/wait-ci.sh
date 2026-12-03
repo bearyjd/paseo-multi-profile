@@ -43,10 +43,14 @@ verdict=$(jq -c --arg required "$required" --arg workflow "$workflow" '
     }' <<<"$pr")
 
 [ "$(jq .pending <<<"$verdict")" -eq 0 ] || not_yet "$(jq .pending <<<"$verdict") check(s) still running"
-[ "$(jq '.missing | length' <<<"$verdict")" -eq 0 ] || not_yet "waiting for required check(s): $(jq -r '.missing | join(", ")' <<<"$verdict")"
-bad=$(jq -r '(.failed + .required_not_success) | unique | join(", ")' <<<"$verdict")
+[ "$(jq '.missing | length' <<<"$verdict")" -eq 0 ] || not_yet "waiting for required check(s): $(clip 300 "$(jq -r '.missing | join(", ")' <<<"$verdict")")"
+# Names are clipped (80 characters each, 300 in all): a matrix can fail dozens of jobs, and a final line over 4000 characters
+# cannot be parsed by the plugin (which would then take the first outcome, green).
+bad=$(jq -r '(.failed + .required_not_success) | unique as $u | ($u | length) as $n
+  | ([$u[] | gsub("[[:cntrl:]]"; "?") | .[0:80]] | reduce .[] as $x ({s: "", k: 0}; if (.s | length) + ($x | length) + 2 <= 300 then {s: (if .s == "" then $x else .s + ", " + $x end), k: (.k + 1)} else . end)) as $r
+  | $r.s + (if $r.k < $n then " (and \($n - $r.k) more)" else "" end)' <<<"$verdict")
 if [ -n "$bad" ]; then
-  emit red "CI did not pass on $url: $bad. Read the log with: gh run list --commit $sha, then gh run view <id> --log-failed"
+  emit red "CI did not pass on $(clip 200 "$url"): $bad. Read the log with: gh run list --commit $sha, then gh run view <id> --log-failed"
 else
-  emit green "CI passed on $url"
+  emit green "CI passed on $(clip 200 "$url")"
 fi

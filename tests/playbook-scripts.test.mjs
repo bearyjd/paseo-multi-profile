@@ -14,7 +14,31 @@ import { parse } from "yaml";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const have = (cmd) => spawnSync(cmd, ["--version"], { stdio: "ignore" }).status === 0;
 const skip = process.env.SKIP_PLAYBOOK_SCRIPTS === "1";
+// The environment the scripts run in: without the plugin's own PLAYBOOK_* variables and gh's GH_* and
+// GITHUB_* ones. A shipped playbook change sets PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES in the process that
+// runs `npm run check`, which would otherwise turn the scripts' refusals off and fail the harness.
+const cleanEnv = (extra = {}) => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PLAYBOOK_|GH_|GITHUB_)/.test(key))),
+  ...extra,
+});
+// A little under the vitest timeout of the harness test, so a hung child is a clear failure of its own.
+const harnessTimeout = 290_000;
 const scratch = mkdtempSync(join(tmpdir(), "playbook-scripts-"));
+// The seed: the repository's tracked and untracked, not ignored, files that exist now.
+const makeSeed = (name) => {
+  const seed = join(scratch, name);
+  mkdirSync(seed);
+  const listed = spawnSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: root, encoding: "utf8" });
+  expect(listed.status, listed.stderr).toBe(0);
+  for (const file of listed.stdout.split("\0").filter(Boolean)) {
+    // Listed but deleted, or not a plain file (a directory, a symlink to one): nothing to copy.
+    if (!statSync(join(root, file), { throwIfNoEntry: false })?.isFile()) continue;
+    mkdirSync(dirname(join(seed, file)), { recursive: true });
+    copyFileSync(join(root, file), join(seed, file));
+  }
+  return seed;
+};
+
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe.skipIf(skip)("playbook scripts", () => {
@@ -26,27 +50,45 @@ describe.skipIf(skip)("playbook scripts", () => {
   let output = "";
 
   it("pass every check of the harness", { timeout: 300_000 }, () => {
-    // The seed: the repository's tracked and untracked, not ignored, files that exist now.
-    const seed = join(scratch, "seed");
-    mkdirSync(seed);
-    const listed = spawnSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: root, encoding: "utf8" });
-    expect(listed.status, listed.stderr).toBe(0);
-    for (const file of listed.stdout.split("\0").filter(Boolean)) {
-      // Listed but deleted, or not a plain file (a directory, a symlink to one): nothing to copy.
-      if (!statSync(join(root, file), { throwIfNoEntry: false })?.isFile()) continue;
-      mkdirSync(dirname(join(seed, file)), { recursive: true });
-      copyFileSync(join(root, file), join(seed, file));
-    }
+    const seed = makeSeed("seed");
     const run = spawnSync("bash", ["tests/playbook-scripts/harness.sh", root, seed], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, HARNESS_RESULTS: results },
+      // The parent's variables are removed here and again by the harness itself.
+      env: cleanEnv({ HARNESS_RESULTS: results }),
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: harnessTimeout,
+      killSignal: "SIGKILL",
+      maxBuffer: 64 * 1024 * 1024,
     });
-    output = run.stdout + run.stderr;
+    output = (run.stdout ?? "") + (run.stderr ?? "");
+    expect(run.error?.code, `the harness did not finish within ${harnessTimeout} ms and was killed\n${output}`).not.toBe("ETIMEDOUT");
+    expect(run.error, String(run.error)).toBeUndefined();
+    expect(run.signal, `the harness was killed by ${run.signal}\n${output}`).toBeNull();
     const lines = run.stdout.split("\n");
     expect(lines.filter((line) => line.startsWith("FAIL")), output).toEqual([]);
     expect(lines.some((line) => /^passed \d+ failed 0$/.test(line)), output).toBe(true);
+    expect(run.status).toBe(0);
+  });
+
+  // `ship` with allow_script_changes=yes sets this in the environment that runs `npm run check`.
+  it("pass the harness although the caller allows script changes", { timeout: 300_000 }, () => {
+    const seed = makeSeed("seed2");
+    const run = spawnSync("bash", ["tests/playbook-scripts/harness.sh", root, seed], {
+      cwd: root,
+      encoding: "utf8",
+      // Not cleanEnv: the harness itself must cope with these variables.
+      env: { ...process.env, PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES: "yes", GH_TOKEN: "x", GITHUB_TOKEN: "x", PLAYBOOK_INPUT_BASE: "other" },
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: harnessTimeout,
+      killSignal: "SIGKILL",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const out = (run.stdout ?? "") + (run.stderr ?? "");
+    expect(run.error, `${run.error}\n${out}`).toBeUndefined();
+    const lines = (run.stdout ?? "").split("\n");
+    expect(lines.filter((line) => line.startsWith("FAIL")), out).toEqual([]);
+    expect(lines.some((line) => /^passed \d+ failed 0$/.test(line)), out).toBe(true);
     expect(run.status).toBe(0);
   });
 

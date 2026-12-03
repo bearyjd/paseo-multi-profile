@@ -1,5 +1,5 @@
 title: Ship a change
-description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust.
+description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
 
 inputs:
   summary:
@@ -78,6 +78,7 @@ steps:
       tree: { type: string }
       files: { type: string }
       commits: { type: string }
+      commit_count: { type: string }
       extra_files: { type: string }
       approved_branch: { type: string }
       approved_head: { type: string }
@@ -95,14 +96,14 @@ steps:
         Files to be published:
         {{ inputs.files }}
 
-        Commits to be pushed:
+        Commits to be pushed ({{ inputs.commit_count }} in total):
         {{ inputs.commits }}
 
         Review dispositions:
         {{ inputs.review_dispositions }}
 
         Return `pr_title`, `commit_message` and `pr_body`.
-    inputs: [summary, base, files, commits, review_dispositions]
+    inputs: [summary, base, files, commits, commit_count, review_dispositions]
     outputs:
       pr_title: { type: string }
       commit_message: { type: string }
@@ -118,7 +119,7 @@ steps:
         Files (the list may be cut short):
         {{ steps.snapshot.outputs.files }}
 
-        Commits that will be pushed:
+        Commits that will be pushed ({{ steps.snapshot.outputs.commit_count }} in total, a final line says if some are not listed):
         {{ steps.snapshot.outputs.commits }}
 
         Files touched by those commits but absent from the final diff (added then removed, or reverted):

@@ -5,6 +5,14 @@
 [ "$(git branch --show-current)" = main ] || die "start this playbook in the main checkout, with main checked out"
 require_clean_tree
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated for the Paseo daemon"
+# owner/repo of origin, as release.mjs derives it; gh is always told which repository to use.
+# shellcheck disable=SC2016  # the ${...} in the script are JavaScript template literals
+repo=$(node --input-type=module -e '
+  import { parseRepo } from "./scripts/lib/release-core.mjs";
+  const r = parseRepo(process.argv[1]);
+  if (!r) process.exit(1);
+  process.stdout.write(`${r.owner}/${r.repo}`);
+' "$(git remote get-url origin)") || die "cannot parse the origin url as a GitHub repository"
 # Version tags only: fetching all tags fails once the rolling dev-latest tag has moved.
 git fetch --quiet origin main 'refs/tags/v*:refs/tags/v*' || die "fetch failed"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main differs from origin/main: run git pull --ff-only"
@@ -17,34 +25,28 @@ unreleased=$(node --input-type=module -e '
   process.stdout.write(unreleasedBody(readFileSync("CHANGELOG.md", "utf8")));
 ') || die "could not read the Unreleased section"
 
-# The last release is the newest version tag on main that has a published release. Each candidate
-# tag (newest first, at most 30) is checked on its own, so many newer drafts or prereleases cannot
-# push the published release out of view. A tag with no release, a draft or a prerelease is skipped
-# and reported, so its changes are not left out of the audit.
+# The last release is the newest version tag on main that has a published stable release. The set of
+# published stable release tags comes from one paginated call, so any number of newer drafts,
+# prereleases or release-less tags cannot push it out of view. Newer tags outside the set are
+# skipped and reported, so their changes are not left out of the audit.
+published=$(gh api --paginate "repos/$repo/releases" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name') ||
+  die "could not list the published releases of $repo"
 last_tag=""
 skipped=""
 checked=0
 while IFS= read -r tag; do
   [ -n "$tag" ] || continue
-  [ "$checked" -lt 30 ] || break
   checked=$((checked + 1))
-  if view=$(gh release view "$tag" --json isDraft,isPrerelease 2>&1); then
-    if jq -e '(.isDraft | not) and (.isPrerelease | not)' <<<"$view" >/dev/null; then
-      last_tag=$tag
-      break
-    fi
-  else
-    case $view in
-      *"release not found"*) ;;
-      *) die "could not look up the release for $tag: $view" ;;
-    esac
+  if grep -Fxq -- "$tag" <<<"$published"; then
+    last_tag=$tag
+    break
   fi
   skipped="$skipped $tag"
 done < <(git tag --list 'v[0-9]*' --merged origin/main --sort=-v:refname)
 warning=none
 if [ -n "$skipped" ]; then
   warning="tag(s) on main with no published release, skipped:$skipped"
-  [ -n "$last_tag" ] || warning="$warning (checked the newest $checked tags)"
+  [ -n "$last_tag" ] || warning="$warning (none of the $checked version tags on main has one)"
 fi
 
 main_sha=$(git rev-parse HEAD)

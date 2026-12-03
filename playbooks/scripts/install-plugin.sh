@@ -14,7 +14,15 @@ ref=${PLAYBOOK_INPUT_REF:?}
 id=${PLAYBOOK_INPUT_PLUGIN_ID:?}
 expect=${PLAYBOOK_INPUT_EXPECT_COMMIT:-}
 [[ $id == *-dev ]] || die "refusing plugin id '$id': only an id ending in -dev may be replaced"
-scripts_unchanged main
+if [ -n "$expect" ]; then
+  # A restore refused by the guard leaves the plugin on the test commit: say how to restore by hand.
+  if ! guard=$(scripts_unchanged main 2>&1 >/dev/null); then
+    die "$guard
+The restore was refused, so $id is still on the test commit $expect. The refusal is safe. To restore by hand once you have reviewed the differences: paseo plugin update $id --ref $ref"
+  fi
+else
+  scripts_unchanged main
+fi
 remote=$(git remote get-url origin)
 resolve_ref "$ref"
 commit=$RESOLVED

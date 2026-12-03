@@ -4,7 +4,11 @@
 set -euo pipefail
 
 # Hides credentials in URLs (https://token@host) before text reaches the run history.
-redact() { sed -E 's#(https?://)[^/@[:space:]]+@#\1***@#g'; }
+redact() { sed -u -E 's#(https?://)[^/@[:space:]]+@#\1***@#g'; }
+
+# Everything any command writes to stderr (git fetch, gh, paseo ...) goes through redact, so a
+# credential in a URL never reaches the run history. Stdout, which carries the result JSON, is untouched.
+exec 2> >(redact >&2)
 
 # run_redacted COMMAND...: runs a command with its stdout and stderr (credentials in URLs hidden)
 # on stderr, where the run history keeps them. Its exit status is the command's.
@@ -127,4 +131,9 @@ resolve_ref() {
     git fetch --quiet origin "$RESOLVED" 2>/dev/null || true
     git cat-file -e "$RESOLVED^{commit}" 2>/dev/null || die "origin does not have the commit $RESOLVED for '$ref' (not fetched)"
   fi
+  # A commit that exists here may exist only here (made in the workspace, never pushed): it must be
+  # reachable from a branch on origin (--prune: a branch deleted on origin must not count).
+  git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*' || die "fetch failed"
+  [ -n "$(git for-each-ref --count=1 --contains "$RESOLVED" refs/remotes/origin)" ] ||
+    die "$RESOLVED ('$ref') is not on origin, push it first"
 }

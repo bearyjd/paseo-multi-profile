@@ -15,25 +15,37 @@ scripts_unchanged "$base"
 feature_branch "$base"
 branch=$BRANCH
 [ "$branch" = "$approved_branch" ] || die "now on $branch, but $approved_branch was approved; nothing was committed"
-head=$(git rev-parse HEAD)
-if [ "$head" != "$approved_head" ]; then
-  # Allowed only when this script already committed the approved tree on top of the approved head.
-  parent=$(git rev-parse -q --verify 'HEAD^' 2>/dev/null || true)
-  parents=$(git rev-list --parents -n 1 HEAD | wc -w)
-  { [ "$parents" -eq 2 ] && [ "$parent" = "$approved_head" ] && [ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ]; } ||
-    die "$branch moved since approval (approved $approved_head, now $head); nothing was committed"
+# release_commit SHA: SHA is a single commit on the approved head that carries the approved message
+# (compared as git stores it: git stripspace is what git commit -F applies). The tree is checked separately.
+release_commit() {
+  local c=$1 have_msg want_msg
+  [ "$(git rev-list --parents -n 1 "$c" | wc -w)" -eq 2 ] || return 1
+  [ "$(git rev-parse -q --verify "$c^" 2>/dev/null || true)" = "$approved_head" ] || return 1
+  have_msg=$(git log -1 --format=%B "$c" | git stripspace)
+  want_msg=$(printf '%s\n' "$message" | git stripspace)
+  [ "$have_msg" = "$want_msg" ]
+}
+
+# The commit is read once and every check below is made on that id, which is also what gets pushed.
+sha=$(git rev-parse HEAD)
+if [ "$sha" != "$approved_head" ]; then
+  # Allowed only when this script already committed the approved tree and message on top of the approved head.
+  { [ "$(git rev-parse "$sha^{tree}")" = "$tree" ] && release_commit "$sha"; } ||
+    die "$branch moved since approval (approved $approved_head, now $sha); nothing was committed"
 fi
 
 now=$(worktree_tree)
 [ "$now" = "$tree" ] || die "the working tree changed since approval (approved $tree, now $now); nothing was committed"
 git add -A
 [ "$(git write-tree)" = "$tree" ] || die "staged content differs from the approved tree; nothing was committed"
-if [ "$(git rev-parse 'HEAD^{tree}')" != "$tree" ]; then
+if [ "$(git rev-parse "$sha^{tree}")" != "$tree" ]; then
   printf '%s\n' "$message" | run_redacted git commit --quiet -F - || die "git commit failed"
+  sha=$(git rev-parse HEAD)
+  [ "$(git rev-parse "$sha^{tree}")" = "$tree" ] || die "a commit hook changed the content; committed locally, not pushed"
+  release_commit "$sha" || die "the new commit $sha is not the approved commit on $approved_head (a hook or another process changed the branch); committed locally, not pushed"
 fi
-[ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ] || die "a commit hook changed the content; committed locally, not pushed"
-sha=$(git rev-parse HEAD)
-run_redacted git push --quiet -u origin "refs/heads/$branch:refs/heads/$branch" || die "git push failed"
+# Push that exact commit: the branch name may have moved since the checks above.
+run_redacted git push --quiet -u origin "$sha:refs/heads/$branch" || die "git push failed"
 
 find_prs() {
   gh pr list --head "$branch" --base "$base" --state open --limit 100 \
