@@ -5,6 +5,9 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 ## [Unreleased]
 
 - The plugin manifest lists the three screenshots as its media.
+- Ship, release and live-test playbooks added.
+- Playbook fixes: the critic and code-reviewer roles pin their Codex model, and rework feedback reaches the builder through rework.md.
+- Release notes now come from this changelog, and the dev-latest prerelease follows main automatically.
 
 ## [0.2.0] - 2026-11-28
 
