@@ -35,6 +35,8 @@ export const USAGE =
 const NETWORK_TIMEOUT_MS = 60_000;
 const LOCAL_TIMEOUT_MS = 15_000;
 const NETWORK_GIT = new Set(["fetch", "ls-remote", "push"]);
+// Fully qualified, so a local branch or tag named origin/main cannot take its place.
+const MAIN_REF = "refs/remotes/origin/main";
 
 const describe = (result) => {
   if (result.timedOut) return "timed out";
@@ -63,11 +65,21 @@ function tools(io) {
     throw new Failure(`git rev-parse failed: ${describe(result)}`);
   };
 
-  const repository = () => {
+  /** The repository origin fetches from. With `forPush`, origin must also push to it. */
+  const repository = ({ forPush = false } = {}) => {
     const url = git(["remote", "get-url", "origin"]);
     const repo = parseRepo(url);
     if (!repo) throw new Failure(`cannot parse origin URL ${redact(url)}`);
     const slug = `${repo.owner}/${repo.repo}`;
+    if (forPush) {
+      // `git push` uses remote.origin.pushurl, which can differ from the URL everything else reads.
+      const pushUrl = git(["remote", "get-url", "--push", "origin"]);
+      const target = parseRepo(pushUrl);
+      const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+      if (!target || !same(target.owner, repo.owner) || !same(target.repo, repo.repo)) {
+        throw new Failure(`origin pushes to ${redact(pushUrl)}, not to ${slug}`);
+      }
+    }
     return { ...repo, slug, url: `https://github.com/${slug}` };
   };
 
@@ -152,14 +164,14 @@ async function prepare(args, io) {
 
   return withLock(io, async () => {
     // Preconditions. Nothing is changed until all of them hold.
-    const repo = repository();
+    const repo = repository({ forPush: true });
     if (git(["status", "--porcelain"]) !== "") throw new Failure("working tree is not clean");
     const current = git(["branch", "--show-current"]);
     if (current !== "main") {
       throw new Failure(`run prepare on main (current: ${current || "detached HEAD"})`);
     }
     fetchMain();
-    if (git(["rev-parse", "HEAD"]) !== git(["rev-parse", "origin/main"])) {
+    if (git(["rev-parse", "HEAD"]) !== git(["rev-parse", MAIN_REF])) {
       throw new Failure("main is not equal to origin/main; run git pull --ff-only");
     }
 
@@ -217,7 +229,15 @@ async function prepare(args, io) {
       commit = git(["rev-parse", "HEAD"]);
 
       await io.checkpoint();
-      git(["push", "-u", "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
+      // The empty lease value means the branch must not exist, so another maintainer's branch is never taken over.
+      git([
+        "push",
+        "--no-follow-tags",
+        `--force-with-lease=refs/heads/${branch}:`,
+        "-u",
+        "origin",
+        `refs/heads/${branch}:refs/heads/${branch}`,
+      ]);
       done.push(`pushed ${branch}`);
 
       await io.checkpoint();
@@ -295,7 +315,7 @@ async function tagCommand(args, io) {
   const ref = `refs/tags/${tag}`;
 
   return withLock(io, async () => {
-    const repo = repository();
+    const repo = repository({ forPush: true });
     fetchMain();
 
     let target;
@@ -321,7 +341,7 @@ async function tagCommand(args, io) {
       }
     }
 
-    const ancestry = run("git", ["merge-base", "--is-ancestor", target, "origin/main"]);
+    const ancestry = run("git", ["merge-base", "--is-ancestor", target, MAIN_REF]);
     if (!ok(ancestry)) {
       const notOnMain = ancestry.code === 1 && !ancestry.timedOut;
       throw new Failure(notOnMain ? `${target} is not on origin/main` : "ancestry check failed");
@@ -364,7 +384,7 @@ async function tagCommand(args, io) {
     } catch (error) {
       throw new Failure(error.message, 2, [unpushed]);
     }
-    const pushed = run("git", ["push", "origin", `${ref}:${ref}`]);
+    const pushed = run("git", ["push", "--no-follow-tags", "origin", `${ref}:${ref}`]);
     if (!ok(pushed)) {
       let after = null;
       try {
@@ -395,7 +415,13 @@ async function registry(args, io) {
   const { git, repository, fetchMain, run } = tools(io);
   const repo = repository();
   fetchMain();
-  const ancestry = run("git", ["merge-base", "--is-ancestor", sha, "origin/main"]);
+  // An annotated tag's own object id passes the other git checks, but is not the commit to pin.
+  const peeled = run("git", ["rev-parse", "--verify", `${sha}^{commit}`]);
+  if (!ok(peeled)) throw new Failure(`unknown commit ${sha}`);
+  if (peeled.stdout.trim() !== sha) {
+    throw new Failure(`${sha} is not a commit (a tag object?); use ${peeled.stdout.trim()}`);
+  }
+  const ancestry = run("git", ["merge-base", "--is-ancestor", sha, MAIN_REF]);
   if (!ok(ancestry)) {
     const notOnMain = ancestry.code === 1 && !ancestry.timedOut;
     throw new Failure(notOnMain ? `${sha} is not on origin/main` : "ancestry check failed");

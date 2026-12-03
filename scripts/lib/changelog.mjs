@@ -15,12 +15,43 @@ const LINK_DEF = /^\[([^\]]+)\]:\s/;
 const UNRELEASED = /^## \[Unreleased\]( |$)/;
 const RELEASE_HEADING = /^## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}$/;
 
-export const isVersion = (v) => typeof v === "string" && VERSION.test(v);
+export const isVersion = (v) =>
+  typeof v === "string" && VERSION.test(v) && v.split(".").every((n) => Number.isSafeInteger(Number(n)));
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const versionHeading = (v) => new RegExp(`^## \\[${escapeRegExp(v)}\\]( |$)`);
 const isBlank = (line) => line.trim() === "";
 const isEmptyBody = (lines) => lines.every((l) => isBlank(l) || l.startsWith("### "));
+
+/** For each line, whether it is a code fence or inside one. Headings in a fence are example text. */
+function fenceMask(lines) {
+  let open = null;
+  return lines.map((line) => {
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open === null) {
+      if (!fence) return false;
+      open = { char: fence[1][0], length: fence[1].length };
+      return true;
+    }
+    if (fence && fence[1][0] === open.char && fence[1].length >= open.length && fence[2].trim() === "") {
+      open = null;
+    }
+    return true;
+  });
+}
+
+function hasOpenFence(lines) {
+  let open = null;
+  for (const line of lines) {
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open === null) {
+      if (fence) open = { char: fence[1][0], length: fence[1].length };
+    } else if (fence && fence[1][0] === open.char && fence[1].length >= open.length && fence[2].trim() === "") {
+      open = null;
+    }
+  }
+  return open !== null;
+}
 
 function splitLines(text) {
   return text.replace(/\r\n/g, "\n").split("\n");
@@ -42,13 +73,15 @@ function trimBlank(lines) {
 }
 
 function headingIndexes(lines, regex) {
-  return lines.flatMap((line, i) => (regex.test(line) ? [i] : []));
+  const fenced = fenceMask(lines);
+  return lines.flatMap((line, i) => (!fenced[i] && regex.test(line) ? [i] : []));
 }
 
 function sectionAt(lines, start) {
   const footer = footerStart(lines);
+  const fenced = fenceMask(lines);
   let end = start + 1;
-  while (end < footer && !lines[end].startsWith("## ")) end++;
+  while (end < footer && (fenced[end] || !lines[end].startsWith("## "))) end++;
   return { start, end, bodyLines: trimBlank(lines.slice(start + 1, end)) };
 }
 
@@ -99,7 +132,10 @@ export function lint(text) {
   }
   const versions = new Map();
   const labels = new Map();
-  for (const line of lines) {
+  const fenced = fenceMask(lines);
+  if (hasOpenFence(lines)) problems.push("unclosed code fence");
+  for (const [i, line] of lines.entries()) {
+    if (fenced[i]) continue;
     const version = /^## \[([^\]]*)\]/.exec(line)?.[1];
     if (version !== undefined && !UNRELEASED.test(line)) {
       versions.set(version, (versions.get(version) ?? 0) + 1);

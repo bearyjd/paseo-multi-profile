@@ -17,7 +17,19 @@ permissions:
   contents: read
 
 jobs:
+  # A manual run on another branch would publish that branch as dev-latest.
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          if [ "${GITHUB_REF}" != refs/heads/dev ]; then
+            echo "::error::Run Dev release on the dev branch: gh workflow run dev-release.yml --ref dev"
+            exit 1
+          fi
+
   check:
+    needs: guard
     uses: ./.github/workflows/ci.yml
 
   publish:

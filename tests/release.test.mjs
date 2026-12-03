@@ -196,3 +196,64 @@ describe("nextVersion", () => {
     expect(isVersion("01.2.3")).toBe(false);
   });
 });
+
+describe("code fences", () => {
+  const FENCED = [
+    "## [Unreleased]",
+    "",
+    "## [1.0.0] - 2026-01-01",
+    "",
+    "- Example",
+    "```md",
+    "## Details",
+    "## [9.9.9] - 2026-02-02",
+    "[x]: https://example.test",
+    "```",
+    "- Important fix",
+    "",
+    `[Unreleased]: ${REPO}/compare/v1.0.0...HEAD`,
+    "",
+  ].join("\n");
+
+  it("keeps the whole section when an example inside a fence has a heading", () => {
+    const { body } = findSection(FENCED, "1.0.0");
+    expect(body).toContain("## Details");
+    expect(body.endsWith("- Important fix")).toBe(true);
+  });
+
+  it("does not see versions or link definitions inside a fence", () => {
+    expect(() => findSection(FENCED, "9.9.9")).toThrow(code("NO_SECTION"));
+    expect(lint(FENCED)).toEqual([]);
+  });
+
+  it("handles longer fences and tildes", () => {
+    const text = FENCED.replace("```md", "````md").replace("```\n- Important", "````\n- Important");
+    expect(findSection(text, "1.0.0").body).toContain("- Important fix");
+    const tilde = FENCED.replace("```md", "~~~md").replace("```\n- Important", "~~~\n- Important");
+    expect(findSection(tilde, "1.0.0").body).toContain("- Important fix");
+  });
+
+  it("reports a fence that is never closed", () => {
+    expect(lint(`${SKELETON}\n\`\`\`\n`)).toContain("unclosed code fence");
+  });
+
+  it("rolls a section that contains a fenced heading", () => {
+    const text = FENCED.replace("## [Unreleased]\n", "## [Unreleased]\n\n- fresh\n");
+    const rolled = rollUnreleased(text, "1.1.0", "2026-03-03", REPO);
+    expect(lint(rolled)).toEqual([]);
+    expect(findSection(rolled, "1.0.0").body).toContain("- Important fix");
+  });
+});
+
+describe("version limits", () => {
+  it.each(["9007199254740991.0.0", "0.0.9007199254740992", "1.9007199254740993.0"])(
+    "rejects %s when a component is too large to count exactly",
+    (v) => {
+      expect(isVersion(v)).toBe(v.includes("9007199254740991.0.0"));
+    },
+  );
+
+  it("refuses to bump a version it cannot increment", () => {
+    expect(() => nextVersion("0.0.9007199254740992", "patch")).toThrow(code("BAD_VERSION"));
+  });
+});

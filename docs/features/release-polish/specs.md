@@ -624,7 +624,7 @@ The ff script, `set -euo pipefail`:
 Divergence message:
 
 ```
-::error::dev ($D) has commits not on main. A squash or rebase merge does not make them ancestors. A human: (1) confirms their changes are on main (git log origin/main..$D; git diff $D origin/main), then (2) runs git push --force-with-lease=refs/heads/dev:$D origin origin/main:refs/heads/dev.
+::error::dev ($D) has commits not on main ($T). A squash or rebase merge does not make them ancestors. A human: (1) runs git fetch origin and confirms their changes are on main ($T) (git log $T..$D; git diff $D $T), then (2) runs git push --force-with-lease=refs/heads/dev:$D origin $T:refs/heads/dev.
 ```
 
 The force-with-lease in step (2) is the documented, ancestry-resetting recovery, and dev never gets direct pushes after this.
@@ -632,7 +632,7 @@ The force-with-lease in step (2) is the documented, ancestry-resetting recovery,
 Added after the S5-2 run on 2026-12-01: a direct push to dev also runs dev-release.yml, which moves dev-latest to that commit. Resetting dev alone then leaves publishing refusing with `are unrelated`. So when dev-latest is not an ancestor of main, sync prints a second error:
 
 ```
-::error::dev-latest ($L) is not on main either, so publishing would refuse to move it. After step (2), a human runs git push --force-with-lease=refs/tags/dev-latest:$L origin origin/main:refs/tags/dev-latest, then gh workflow run dev-sync.yml --ref main.
+::error::dev-latest ($L) is not on main either, so publishing would refuse to move it. After step (2), a human runs git push --force-with-lease=refs/tags/dev-latest:$L origin $T:refs/tags/dev-latest, then gh workflow run dev-sync.yml --ref main.
 ```
 
 README.md:31 Dev bullet text:
@@ -1081,3 +1081,14 @@ Rejected: none.
 - S0 general rule and S0.b amended. S0.a and S0.c rules are unchanged.
 - The earlier disposition "absence after 15 minutes is Inconclusive" (#9) now holds everywhere except that one S0.b case.
 - S5.2 takes path A. Path B stays in the spec as the fallback for a later re-run that is not a clean pass.
+
+### Review fixes (2026-12-03)
+
+An adversarial review of v0.2.0..v0.2.1 (see [HANDOFF.md](HANDOFF.md)) led to these changes. Where this section and the text above differ, this section wins.
+
+- `prepare` and `tag` push with `--no-follow-tags`, so `push.followTags` cannot publish other tags. `prepare` creates the release branch with an empty lease, so a branch that appears meanwhile is never taken over.
+- `prepare` and `tag` also check `git remote get-url --push origin`: it must name the same repository as origin's fetch URL (compared without regard to case), or they exit 1 before changing anything.
+- Every main ancestry check uses `refs/remotes/origin/main`, in the scripts and in release.yml and dev-sync.yml. A local branch or tag named `origin/main` can no longer stand in for it.
+- dev-sync.yml: the CI job runs on the commit that will be published (the `ref` input of ci.yml), after sync, so CI for an older commit cannot authorize a newer one. A first step refuses any ref but `main`. dev-release.yml refuses any ref but `dev` in a `guard` job. The recovery commands name the inspected commit and start with `git fetch origin`.
+- `registry` requires the argument to be a commit, not a tag object. Raw media URLs encode each path part. Owner names are compared without regard to case.
+- changelog.mjs ignores headings and link definitions inside code fences, reports an unclosed fence, and treats a version with a component above 2^53 as invalid.

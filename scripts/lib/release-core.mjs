@@ -65,7 +65,7 @@ export function matchPrs(list, { owner, headRef, headSha, state }) {
   const matches = list.filter(
     (pr) =>
       !pr.isCrossRepository &&
-      pr.headRepositoryOwner?.login === owner &&
+      pr.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase() &&
       pr.headRefName === headRef &&
       pr.state === state &&
       (headSha === undefined || pr.headRefOid === headSha),

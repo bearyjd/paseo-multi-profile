@@ -25,6 +25,13 @@ jobs:
     outputs:
       target: ${{ steps.ff.outputs.target }}
     steps:
+      - name: Only on main
+        run: |
+          if [ "${GITHUB_REF}" != refs/heads/main ]; then
+            echo "::error::Run Dev sync on the main branch: gh workflow run dev-sync.yml --ref main"
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -35,7 +42,7 @@ jobs:
           set -euo pipefail
           git fetch origin main
           # The main tip now, not GITHUB_SHA, so whichever queued run survives syncs the latest main.
-          T=$(git rev-parse origin/main)
+          T=$(git rev-parse refs/remotes/origin/main)
           out=$(git ls-remote --heads origin refs/heads/dev) || { echo "::error::lookup failed"; exit 1; }
           if [ -z "$out" ]; then
             git push origin "$T:refs/heads/dev"
@@ -57,11 +64,11 @@ jobs:
               echo "target=$T" >> "$GITHUB_OUTPUT"
               ;;
             1)
-              echo "::error::dev ($D) has commits not on main. A squash or rebase merge does not make them ancestors. A human: (1) confirms their changes are on main (git log origin/main..$D; git diff $D origin/main), then (2) runs git push --force-with-lease=refs/heads/dev:$D origin origin/main:refs/heads/dev."
+              echo "::error::dev ($D) has commits not on main. A squash or rebase merge does not make them ancestors. A human: (1) runs git fetch origin and confirms their changes are on main ($T) (git log $T..$D; git diff $D $T), then (2) runs git push --force-with-lease=refs/heads/dev:$D origin $T:refs/heads/dev."
               # A direct push to dev also publishes it, which leaves dev-latest off main.
               L=$(git ls-remote origin refs/tags/dev-latest | cut -f1) || L=""
               if [ -n "$L" ] && ! git merge-base --is-ancestor "$L" "$T"; then
-                echo "::error::dev-latest ($L) is not on main either, so publishing would refuse to move it. After step (2), a human runs git push --force-with-lease=refs/tags/dev-latest:$L origin origin/main:refs/tags/dev-latest, then gh workflow run dev-sync.yml --ref main."
+                echo "::error::dev-latest ($L) is not on main either, so publishing would refuse to move it. After step (2), a human runs git push --force-with-lease=refs/tags/dev-latest:$L origin $T:refs/tags/dev-latest, then gh workflow run dev-sync.yml --ref main."
               fi
               exit 1
               ;;
@@ -71,8 +78,13 @@ jobs:
               ;;
           esac
 
+  # Checks the commit that will be published, which can be newer than the one that started this run.
   check:
+    needs: sync
+    if: needs.sync.outputs.target != ''
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.sync.outputs.target }}
 
   publish:
     needs: [sync, check]

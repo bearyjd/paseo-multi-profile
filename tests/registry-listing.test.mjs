@@ -49,6 +49,17 @@ describe("listingMedia", () => {
   );
 });
 
+describe("listingMedia encoding", () => {
+  it.each([
+    ["a b.png", "a%20b.png"],
+    ["a%20b.png", "a%2520b.png"],
+    ["café.png", "caf%C3%A9.png"],
+  ])("encodes %s as %s", (name, encoded) => {
+    const [url] = listingMedia({ media: [`assets/screenshots/${name}`] }, WHERE);
+    expect(url).toBe(`https://raw.githubusercontent.com/bearyjd/paseo-multi-profile/${SHA}/assets/screenshots/${encoded}`);
+  });
+});
+
 describe("checkMediaResponse", () => {
   const url = "https://example.test/x.png";
 
