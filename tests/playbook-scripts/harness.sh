@@ -27,6 +27,8 @@ check() { if eval "$2"; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fa
 git init -q --bare -b main "$T/origin.git"
 mkdir "$T/seed"
 while IFS= read -r -d '' f; do [ -e "$ROOT/$f" ] && (cd "$ROOT" && cp --parents "$f" "$T/seed"); done < <(git -C "$ROOT" ls-files -co --exclude-standard -z)
+# The real changelog's Unreleased section changes with every PR: start from an empty one.
+awk '/^## \[Unreleased\]/ {print; print ""; skip = 1; next} /^## \[/ {skip = 0} !skip' "$T/seed/CHANGELOG.md" >"$T/seed/CHANGELOG.new" && mv "$T/seed/CHANGELOG.new" "$T/seed/CHANGELOG.md"
 git -C "$T/seed" init -q -b main && git -C "$T/seed" add -A && git -C "$T/seed" commit -qm seed
 git -C "$T/seed" push -q "$T/origin.git" main
 git clone -q "$T/origin.git" "$T/repo"
