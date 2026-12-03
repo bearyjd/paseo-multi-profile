@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Fake gh for tests/playbook-scripts/harness.sh. State lives in $FAKE.
+echo "gh $*" >> "$FAKE/log"
+args=("$@"); q=""; head=""; repo=""
+for ((i = 0; i < $#; i++)); do
+  case "${args[i]}" in --jq) q=${args[i + 1]} ;; --head) head=${args[i + 1]} ;; --repo) repo=${args[i + 1]} ;; esac
+done
+# The harness can make gh print a message (to stderr) and fail, like a gh that echoes a credential URL.
+if [ -f "$FAKE/gh_stderr" ]; then cat "$FAKE/gh_stderr" >&2; exit 1; fi
+# From the release section on, listing and creating pull requests must name the origin's repository (gh would
+# otherwise use GH_REPO or whatever the checkout suggests).
+if [ -f "$FAKE/require_repo" ]; then
+  case "$1 $2" in
+    "pr list" | "pr create") [ "$repo" = o/r ] || { echo "gh: --repo o/r is missing: $*" >&2; exit 8; } ;;
+  esac
+fi
+out() { if [ -n "$q" ]; then jq -c "$q" "$FAKE/$1"; else cat "$FAKE/$1"; fi; }
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "pr list") if [[ " $* " == *" --state merged "* ]]; then out merged.json; else out prs.json; fi ;;
+  "pr create")
+    [ -t 0 ] || cat >/dev/null
+    sha=$(git rev-parse "refs/heads/$head")
+    jq -n --arg h "$head" --arg sha "$sha" \
+      '[{number: 7, url: "https://github.com/o/r/pull/7", isCrossRepository: false, headRefName: $h, headRefOid: $sha}]' >"$FAKE/prs.json"
+    echo https://github.com/o/r/pull/7 ;;
+  "pr view") out view.json ;;
+  "pr merge") jq '.state = "MERGED" | .mergeCommit = {oid: "abc"}' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
+    # A merge that retargets the PR on the way (the file is set by the test).
+    if [ -f "$FAKE/merge-retargets" ]; then jq '.baseRefName = "dev"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"; fi ;;
+  "run list") out runs.json ;;
+  "api --paginate")
+    # The published releases as the REST API lists them (releases.json holds them as gh release list does).
+    if [ -f "$FAKE/release_error" ]; then cat "$FAKE/release_error" >&2; exit 1; fi
+    # The repository is named in the path, and it is the origin's.
+    [[ "$3" == repos/o/r/releases ]] || { echo "unexpected gh $*" >&2; exit 9; }
+    # Like gh --paginate, the filter runs on each page of 2 releases and the results are concatenated.
+    jq -c '[.[] | {tag_name: .tagName, draft: .isDraft, prerelease: .isPrerelease}] | . as $a | range(0; length; 2) | $a[.:. + 2]' "$FAKE/releases.json" |
+      while IFS= read -r page; do jq -r "${q:-.}" <<<"$page"; done ;;
+  "release view")
+    if [ -f "$FAKE/release_error" ]; then cat "$FAKE/release_error" >&2; exit 1; fi
+    if [[ " $* " == *" --json isDraft,isPrerelease "* ]]; then
+      # Preflight asks about one tag: only the releases listed in releases.json exist.
+      found=$(jq -c --arg t "$3" '[.[] | select(.tagName == $t)] | first // empty' "$FAKE/releases.json")
+      if [ -z "$found" ]; then echo "release not found" >&2; exit 1; fi
+      echo "$found"
+    else out release.json; fi ;;
+  "release list") out releases.json ;;
+  *) echo "unexpected gh $*" >&2; exit 9 ;;
+esac

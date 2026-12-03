@@ -1,5 +1,5 @@
 title: Ship a change
-description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace).
+description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
 
 inputs:
   summary:
@@ -10,6 +10,11 @@ inputs:
     type: string
     default: main
     description: Branch the pull request merges into
+  allow_script_changes:
+    type: enum
+    values: ["no", "yes"]
+    default: "no"
+    description: Run even though playbooks/ or paseo.json differ from origin/<base>. Review those differences first
 
 outputs:
   pr_url: { type: string }
@@ -19,7 +24,7 @@ steps:
   - id: preflight
     title: Check there is something to ship
     script: { run: ship-preflight.sh }
-    inputs: [base]
+    inputs: [base, allow_script_changes]
     timeout: 5m
 
   - id: review
@@ -59,6 +64,7 @@ steps:
     title: Typecheck and tests
     needs: [reconcile]
     script: { run: check.sh }
+    inputs: [base, allow_script_changes]
     timeout: 15m
     on:
       failure: { goto: reconcile, max_loops: 2 }
@@ -67,10 +73,15 @@ steps:
     title: Record what would be published
     needs: [check]
     script: { run: snapshot.sh }
-    inputs: [base]
+    inputs: [base, allow_script_changes]
     outputs:
       tree: { type: string }
       files: { type: string }
+      commits: { type: string }
+      commit_count: { type: string }
+      extra_files: { type: string }
+      approved_branch: { type: string }
+      approved_head: { type: string }
     timeout: 5m
 
   - id: describe
@@ -85,11 +96,14 @@ steps:
         Files to be published:
         {{ inputs.files }}
 
+        Commits to be pushed ({{ inputs.commit_count }} in total):
+        {{ inputs.commits }}
+
         Review dispositions:
         {{ inputs.review_dispositions }}
 
         Return `pr_title`, `commit_message` and `pr_body`.
-    inputs: [summary, base, files, review_dispositions]
+    inputs: [summary, base, files, commits, commit_count, review_dispositions]
     outputs:
       pr_title: { type: string }
       commit_message: { type: string }
@@ -102,8 +116,14 @@ steps:
       question: |
         {{ steps.describe.outputs.pr_title }}
 
-        Files:
+        Files (the list may be cut short):
         {{ steps.snapshot.outputs.files }}
+
+        Commits that will be pushed ({{ steps.snapshot.outputs.commit_count }} in total, a final line says if some are not listed):
+        {{ steps.snapshot.outputs.commits }}
+
+        Files touched by those commits but absent from the final diff (added then removed, or reverted):
+        {{ steps.snapshot.outputs.extra_files }}
 
         Dispositions (read the needs-human items):
         {{ steps.reconcile.outputs.review_dispositions }}
@@ -114,7 +134,7 @@ steps:
         PR body:
         {{ steps.describe.outputs.pr_body }}
       choices:
-        ship: { label: Commit, push and open PR }
+        ship: { label: "Commit, push and open PR" }
         rework: { label: Rework, comment: required }
         stop: { label: Stop, color: danger }
     on:
@@ -125,7 +145,7 @@ steps:
     title: Commit, push, open the PR
     needs: [ship_gate]
     script: { run: publish.sh }
-    inputs: [base, tree, pr_title, commit_message, pr_body]
+    inputs: [base, allow_script_changes, tree, approved_branch, approved_head, pr_title, commit_message, pr_body]
     outputs:
       pr_number: { type: number }
       pr_url: { type: string }
@@ -136,7 +156,7 @@ steps:
     title: Wait for CI
     needs: [publish]
     script: { run: wait-ci.sh, poll: 1m }
-    inputs: [pr_number, head_sha]
+    inputs: [pr_number, head_sha, base, allow_script_changes]
     outcomes: [green, red]
     timeout: 30m
     on:
@@ -159,7 +179,7 @@ steps:
     title: Merge the pull request
     needs: [merge_gate]
     script: { run: merge-pr.sh }
-    inputs: [pr_number, head_sha]
+    inputs: [pr_number, head_sha, base, allow_script_changes]
     outputs:
       merge_commit: { type: string }
     timeout: 5m
