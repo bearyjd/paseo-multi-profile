@@ -1,5 +1,5 @@
 title: Test on a live Paseo
-description: Writes a manual checklist for a pushed ref, installs it as the -dev plugin after your approval, reads the logs, records your pass or fail, then puts the -dev plugin back on a ref you choose. Server hooks run on your real daemon, and the scripts run with its credentials, so they refuse to run when playbooks/ or paseo.json differ from origin/main (start with allow_script_changes=yes after reviewing them). The check also covers package.json and tests/ but is made by the scripts themselves, so it cannot stop a script that is itself malicious, and it does not cover code the installed plugin loads once you approve it. Known limit. The restore checks that the plugin still runs the commit this run installed, but that check and the paseo plugin update after it are separate calls, so a change made in between can still be overwritten. Closing that window needs paseo to support a compare-and-swap update. The restore runs the same script check, so it is refused when playbooks/, paseo.json, package.json or tests/ changed on origin/main while you tested. The plugin then stays on the test commit, and the failure message gives the command to restore by hand, which is paseo plugin update PLUGIN_ID --ref RESTORE_REF.
+description: Writes a manual checklist for a pushed ref, installs it as the -dev plugin after your approval, reads the logs, records your pass or fail, then puts the -dev plugin back on a ref you choose. Server hooks run on your real daemon, and the scripts run with its credentials, so they refuse to run when playbooks/ or paseo.json were changed in this checkout since it left origin/main (start with allow_script_changes=yes after reviewing them). The check also covers package.json and tests/ but is made by the scripts themselves, so it cannot stop a script that is itself malicious, and it does not cover code the installed plugin loads once you approve it. Known limit. The restore checks that the plugin still runs the commit this run installed, but that check and the paseo plugin update after it are separate calls, so a change made in between can still be overwritten. Closing that window needs paseo to support a compare-and-swap update. The restore runs the same script check, so it is refused when those files were edited in this checkout while you tested (main moving on is not a reason to refuse). The plugin then stays on the test commit, and the failure message gives the command to restore by hand, which is paseo plugin update PLUGIN_ID --ref RESTORE_REF.
 
 inputs:
   ref:
@@ -18,7 +18,7 @@ inputs:
     type: enum
     values: ["no", "yes"]
     default: "no"
-    description: Run even though playbooks/, paseo.json, package.json or tests/ differ from origin/main. Review those differences first
+    description: Run even though playbooks/, paseo.json, package.json or tests/ were changed in this checkout since it left origin/main. Review those changes first
 
 outputs:
   observations: { type: string }

@@ -101,6 +101,8 @@ steps:
     inputs: [version, pr_url, head_sha, last_tag]
     outputs:
       review_objections: { type: string }
+    retries: 1
+    timeout: 30m
 
   - id: review_check
     title: Check the review is usable
@@ -137,7 +139,7 @@ steps:
         Adversarial review (read it before merging):
         {{ steps.review.outputs.review_objections }}
 
-        Merge it?
+        Choose Merge to merge it. If the CI result says the pull request was already merged, nothing is merged again: Merge only continues toward tagging.
       choices:
         merge: { label: Merge }
         stop: { label: Stop, color: danger }

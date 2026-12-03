@@ -1,5 +1,5 @@
 title: Ship a change
-description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
+description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ were changed in this checkout since it left origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
 
 inputs:
   summary:
@@ -14,7 +14,7 @@ inputs:
     type: enum
     values: ["no", "yes"]
     default: "no"
-    description: Run even though playbooks/ or paseo.json differ from origin/<base>. Review those differences first
+    description: Run even though playbooks/ or paseo.json were changed in this checkout since it left origin/<base>. Review those changes first
 
 outputs:
   pr_url: { type: string }
@@ -168,7 +168,7 @@ steps:
     title: Merge it?
     needs: [ci]
     gate:
-      question: "{{ steps.publish.outputs.pr_url }}. CI result: {{ steps.ci.outputs.ci_result }}. Merge it?"
+      question: "{{ steps.publish.outputs.pr_url }}. CI result: {{ steps.ci.outputs.ci_result }}. Merge it? If the result says the pull request was already merged, Merge only finishes the run; Rework and Leave the PR open cannot undo it."
       choices:
         merge: { label: Merge }
         rework: { label: Rework, comment: required }

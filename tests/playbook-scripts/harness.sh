@@ -509,11 +509,36 @@ expect "review-check: a numbered list with a closing parenthesis" 0 '"review_ver
 expect "review-check: a huge malformed review keeps the failure line short" 1 "neither exactly" review-check.sh "$R=$(printf 'x%.0s' $(seq 1 6000))"
 check "review-check: the failure line stays under 3500 characters" '[ ${#last} -lt 3500 ]'
 
+expect "review-check: No objections followed by a finding contradicts itself" 1 "contradicts itself" review-check.sh "$R=No objections
+1. High the tag is wrong"
+expect "review-check: No objections with a qualification is not exactly No objections" 1 "neither exactly" review-check.sh "$R=No objections, except the tag"
+expect "review-check: a bare list marker is not an objection" 1 "neither exactly" review-check.sh "$R=1."
+expect "review-check: a version number is not a list" 1 "neither exactly" review-check.sh "$R=1.2.3"
+big=$(awk 'BEGIN {for (i = 1; i <= 1500; i++) printf "%d. objection number %d with some text\n", i, i}')
+expect "review-check: a long valid review is not refused for a broken pipe" 0 '"review_verdict":"1500 numbered objection(s)"' review-check.sh "$R=$big"
+
 echo "## ci result in the output"
 view "[$ok]"; expect "ci: green says the required check passed" 0 '"ci_result":"required check passed"' wait-ci.sh "${C[@]}"
 view "[$(cr check CI COMPLETED FAILURE)]"; expect "ci: red says the required check failed" 0 '"ci_result":"required check failed"' wait-ci.sh "${C[@]}"
 view "[$ok]"; jq '.state = "MERGED"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
 expect "ci: an already merged PR is told apart from a verified green one" 0 'already merged, checks not examined' wait-ci.sh "${C[@]}"
+
+view "[$ok,$(cr lint CI COMPLETED FAILURE)]"; expect "ci: only an optional check failing says so" 0 '"ci_result":"an optional check failed"' wait-ci.sh "${C[@]}"
+
+echo "## the guard follows what the checkout changed, not the moving base"
+git clone -q "$T/origin.git" "$T/repo2"; git clone -q "$T/origin.git" "$T/repo3"
+(cd "$T/repo3" && mkdir -p tests && echo "# later" >>tests/later.txt && git add -A && git commit -qm "later work on main" && git push -q origin main)
+cd "$T/repo2" || exit 1
+view "[$ok]"; jq '.state = "MERGED"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
+expect "a release run is not refused because main moved on (tests/ changed upstream)" 0 'already merged, checks not examined' wait-ci.sh "${C[@]}"
+check "the checkout was behind main when that ran" '[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]'
+echo "# edit" >>playbooks/scripts/lib.sh
+expect "an edit made in this checkout is still refused after main moved" 1 "differ from origin/main" wait-ci.sh "${C[@]}"
+git checkout -q -- playbooks/scripts/lib.sh
+echo x >tests/untracked-here.txt
+expect "an untracked file made here is still refused" 1 "tests/untracked-here.txt" wait-ci.sh "${C[@]}"
+rm tests/untracked-here.txt
+cd "$T/repo" || exit 1
 
 echo "passed $pass failed $fail"
 [ "$fail" = 0 ]
