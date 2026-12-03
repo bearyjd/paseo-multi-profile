@@ -1,5 +1,5 @@
 title: Cut a release
-description: Audits what merged against the CHANGELOG, then runs release:prepare, waits for CI, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace).
+description: Audits what merged against the CHANGELOG, then runs release:prepare, has a second model review the release PR while CI runs, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace).
 
 inputs:
   bump:
@@ -67,6 +67,27 @@ steps:
       head_sha: { type: string }
     timeout: 10m
 
+  - id: review
+    title: Adversarial review of the release PR
+    needs: [prepare]
+    role:
+      name: change-reviewer
+      prompt: |
+        This is a release pull request, not a feature: {{ inputs.pr_url }}
+        Version: {{ inputs.version }}. Review commit {{ inputs.head_sha }}
+        against origin/main (git diff origin/main {{ inputs.head_sha }}).
+
+        Check that the diff contains only the version bump in package.json and
+        package-lock.json (all three version fields agree) and the rolled
+        CHANGELOG.md section: the heading, date and compare links are right, the
+        entries are what merged since the last tag, and nothing unrelated is
+        included. Report anything that would make the tag or release wrong.
+        Ignore the usual rule about a missing Unreleased entry here. Return
+        `review_objections`.
+    inputs: [version, pr_url, head_sha]
+    outputs:
+      review_objections: { type: string }
+
   - id: ci
     title: Wait for CI
     needs: [prepare]
@@ -79,9 +100,15 @@ steps:
 
   - id: merge_gate
     title: Merge the release PR?
-    needs: [ci]
+    needs: [ci, review]
     gate:
-      question: "CI passed on {{ steps.prepare.outputs.pr_url }} (version {{ steps.prepare.outputs.version }}). Merge it?"
+      question: |
+        CI passed on {{ steps.prepare.outputs.pr_url }} (version {{ steps.prepare.outputs.version }}).
+
+        Adversarial review (read it before merging):
+        {{ steps.review.outputs.review_objections }}
+
+        Merge it?
       choices:
         merge: { label: Merge }
         stop: { label: Stop, color: danger }
