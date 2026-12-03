@@ -16,7 +16,25 @@ unreleased=$(node --input-type=module -e '
   import { unreleasedBody } from "./scripts/lib/changelog.mjs";
   process.stdout.write(unreleasedBody(readFileSync("CHANGELOG.md", "utf8")));
 ') || die "could not read the Unreleased section"
-last_tag=$(git tag --list 'v[0-9]*' --merged origin/main --sort=-v:refname | sed -n 1p)
 
-outputs=$(jq -cn --arg unreleased "$unreleased" --arg last_tag "$last_tag" '{unreleased: $unreleased, last_tag: $last_tag}')
-emit "" "main is clean at $(git rev-parse --short HEAD); last release ${last_tag:-none}" "$outputs"
+# The last release is the newest version tag on main that has a published release. A tag whose
+# Release workflow failed is skipped (and reported), so its changes are not left out of the audit.
+releases=$(gh release list --limit 100 --json tagName,isDraft,isPrerelease) || die "could not list releases"
+last_tag=""
+skipped=""
+while IFS= read -r tag; do
+  [ -n "$tag" ] || continue
+  if jq -e --arg t "$tag" 'any(.[]; .tagName == $t and (.isDraft | not) and (.isPrerelease | not))' <<<"$releases" >/dev/null; then
+    last_tag=$tag
+    break
+  fi
+  skipped="$skipped $tag"
+done < <(git tag --list 'v[0-9]*' --merged origin/main --sort=-v:refname)
+warning=none
+[ -z "$skipped" ] || warning="tag(s) on main with no published release, skipped:$skipped"
+
+main_sha=$(git rev-parse HEAD)
+outputs=$(jq -cn --arg unreleased "$(or_none "$unreleased")" --arg last_tag "$(or_none "$last_tag")" \
+  --arg main_sha "$main_sha" --arg warning "$warning" \
+  '{unreleased: $unreleased, last_tag: $last_tag, main_sha: $main_sha, tag_warning: $warning}')
+emit "" "main is clean at $(git rev-parse --short HEAD); last published release ${last_tag:-none}" "$outputs"

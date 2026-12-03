@@ -4,6 +4,8 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+- Playbook fixes from an adversarial review: the ship approval button reads in full, a successful live-test restore is no longer reported as a failure, CI is green only when the repo's own check passes, merges and installs are pinned to the approved target, and an interrupted release prepare can be resumed.
+
 ## [0.2.1] - 2026-12-03
 
 - The plugin manifest lists the three screenshots as its media.

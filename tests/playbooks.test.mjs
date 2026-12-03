@@ -1,0 +1,54 @@
+// Static checks on playbooks/*.yaml that the plugin's own validator does not make.
+import { accessSync, constants, readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+const dir = fileURLToPath(new URL("../playbooks/", import.meta.url));
+const playbooks = readdirSync(dir)
+  .filter((name) => name.endsWith(".yaml"))
+  .map((name) => ({ name, doc: parse(readFileSync(dir + name, "utf8")) }));
+const steps = playbooks.flatMap(({ name, doc }) => (doc.steps ?? []).map((step) => ({ name, step })));
+const inputNames = (inputs) => (Array.isArray(inputs) ? inputs : Object.keys(inputs ?? {})).map((n) => n.toUpperCase());
+
+describe("playbooks", () => {
+  it("find playbooks", () => expect(playbooks.length).toBeGreaterThan(0));
+
+  // A comma ends a value in a flow mapping, so `{ label: Commit, push }` silently becomes
+  // { label: "Commit", push: null } and the button reads "Commit".
+  it("give gate choices and transitions only the keys they know", () => {
+    const stray = [];
+    for (const { name, step } of steps) {
+      for (const [id, choice] of Object.entries(step.gate?.choices ?? {})) {
+        for (const key of Object.keys(choice ?? {})) {
+          if (!["label", "comment", "color"].includes(key)) stray.push(`${name} ${step.id}.${id}: ${key}`);
+        }
+      }
+    }
+    expect(stray).toEqual([]);
+  });
+
+  it("only name scripts that exist and are executable", () => {
+    const bad = [];
+    for (const { name, step } of steps) {
+      if (!step.script) continue;
+      const file = `${dir}scripts/${step.script.run}`;
+      try { accessSync(file, constants.X_OK); } catch { bad.push(`${name} ${step.id}: ${step.script.run}`); }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  // The environment variable a script requires (${PLAYBOOK_INPUT_X:?}) must be an input of its step.
+  it("give every script step the inputs its script requires", () => {
+    const missing = [];
+    for (const { name, step } of steps) {
+      if (!step.script) continue;
+      const text = readFileSync(`${dir}scripts/${step.script.run}`, "utf8");
+      const provided = inputNames(step.inputs);
+      for (const [, variable] of text.matchAll(/PLAYBOOK_INPUT_([A-Z0-9_]+):\?/g)) {
+        if (!provided.includes(variable)) missing.push(`${name} ${step.id}: ${variable}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+});

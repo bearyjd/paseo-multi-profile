@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Fake paseo for tests/playbook-scripts/harness.sh: `plugin ls|update|install` on $FAKE/plugins.json.
+echo "paseo $*" >> "$FAKE/log"
+args=("$@"); ref=""; id=""
+for ((i = 0; i < $#; i++)); do
+  case "${args[i]}" in --ref) ref=${args[i + 1]} ;; --id) id=${args[i + 1]} ;; esac
+done
+commit_of() {
+  if [[ $1 =~ ^[0-9a-f]{40}$ ]]; then echo "$1"; return; fi
+  git ls-remote origin "$1" "$1^{}" | tail -n 1 | cut -f1
+}
+case "$2" in
+  ls) cat "$FAKE/plugins.json" ;;
+  update)
+    jq --arg id "$3" --arg c "$(commit_of "$ref")" 'map(if .id == $id then .commit = $c else . end)' "$FAKE/plugins.json" >"$FAKE/p" && mv "$FAKE/p" "$FAKE/plugins.json"
+    echo '{}' ;;
+  install)
+    jq --arg id "$id" --arg r "$3" --arg c "$(commit_of "$ref")" '. + [{id: $id, remote: $r, commit: $c, status: "running", enabled: true}]' "$FAKE/plugins.json" >"$FAKE/p" && mv "$FAKE/p" "$FAKE/plugins.json"
+    echo '{}' ;;
+esac

@@ -17,6 +17,8 @@ steps:
     outputs:
       unreleased: { type: string }
       last_tag: { type: string }
+      main_sha: { type: string }
+      tag_warning: { type: string }
     timeout: 5m
 
   - id: audit
@@ -26,13 +28,16 @@ steps:
       name: release-auditor
       prompt: |
         Requested bump: {{ inputs.bump }}
-        Last release tag: {{ inputs.last_tag }}
+        Audited commit: {{ inputs.main_sha }} (origin/main)
+        Last published release tag: {{ inputs.last_tag }} ("none" means no release yet: audit the whole history)
+        Tag warnings: {{ inputs.tag_warning }}
+        Compare with: git log <last tag>..{{ inputs.main_sha }}
 
         Unreleased section of CHANGELOG.md:
         {{ inputs.unreleased }}
 
         Return `release_audit`.
-    inputs: [bump, last_tag, unreleased]
+    inputs: [bump, last_tag, unreleased, main_sha, tag_warning]
     outputs:
       release_audit: { type: string }
 
@@ -59,7 +64,7 @@ steps:
     title: Open the release pull request
     needs: [prepare_gate]
     script: { run: release-prepare.sh }
-    inputs: [bump]
+    inputs: [bump, main_sha]
     outputs:
       version: { type: string }
       pr_url: { type: string }

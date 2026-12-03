@@ -5,10 +5,23 @@
 
 base=${PLAYBOOK_INPUT_BASE:?}
 tree=${PLAYBOOK_INPUT_TREE:?}
+approved_branch=${PLAYBOOK_INPUT_APPROVED_BRANCH:?}
+approved_head=${PLAYBOOK_INPUT_APPROVED_HEAD:?}
 title=${PLAYBOOK_INPUT_PR_TITLE:?}
 message=${PLAYBOOK_INPUT_COMMIT_MESSAGE:?}
 body=${PLAYBOOK_INPUT_PR_BODY:?}
-branch=$(feature_branch "$base") || { printf '%s\n' "$branch"; exit 1; }
+
+scripts_unchanged "$base"
+feature_branch "$base"
+branch=$BRANCH
+[ "$branch" = "$approved_branch" ] || die "now on $branch, but $approved_branch was approved; nothing was committed"
+head=$(git rev-parse HEAD)
+if [ "$head" != "$approved_head" ]; then
+  # Allowed only when this script already committed the approved tree on top of the approved head.
+  parent=$(git rev-parse -q --verify 'HEAD^' 2>/dev/null || true)
+  { [ "$parent" = "$approved_head" ] && [ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ]; } ||
+    die "$branch moved since approval (approved $approved_head, now $head); nothing was committed"
+fi
 
 now=$(worktree_tree)
 [ "$now" = "$tree" ] || die "the working tree changed since approval (approved $tree, now $now); nothing was committed"

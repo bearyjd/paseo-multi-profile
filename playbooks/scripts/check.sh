@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # npm run check (typecheck and tests), installing dependencies first when they are missing or stale.
+# This runs the branch's own code (package scripts, tests) with the daemon's environment, before
+# anything is approved: start Ship only on code you trust.
 . "$(dirname "$0")/lib.sh"
 
+scripts_unchanged "${PLAYBOOK_INPUT_BASE:-main}"
 if [ ! -f node_modules/.package-lock.json ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
   npm ci >&2 || die "npm ci failed"
 fi
