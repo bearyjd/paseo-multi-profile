@@ -4,6 +4,8 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
 - The plugin manifest lists the three screenshots as its media.
 - Ship, release and live-test playbooks added.
 - Playbook fixes: the critic and code-reviewer roles pin their Codex model, and rework feedback reaches the builder through rework.md.
@@ -65,7 +67,8 @@ First release of paseo-multi-profile.
 
 Requires Paseo 0.17.4 or later.
 
-[Unreleased]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/bearyjd/paseo-multi-profile/releases/tag/v0.1.0
