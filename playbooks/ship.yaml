@@ -1,0 +1,165 @@
+title: Ship a change
+description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace).
+
+inputs:
+  summary:
+    type: string
+    required: true
+    description: What the change is and why, in a sentence or two
+  base:
+    type: string
+    default: main
+    description: Branch the pull request merges into
+
+outputs:
+  pr_url: { type: string }
+  review_dispositions: { type: string }
+
+steps:
+  - id: preflight
+    title: Check there is something to ship
+    script: { run: ship-preflight.sh }
+    inputs: [base]
+    timeout: 5m
+
+  - id: review
+    title: Adversarial review of the change
+    needs: [preflight]
+    role:
+      name: change-reviewer
+      prompt: |
+        Change: {{ inputs.summary }}
+        Base: origin/{{ inputs.base }}
+
+        Review everything that differs from the base. Return `review_objections`.
+    inputs: [summary, base]
+    outputs:
+      review_objections: { type: string }
+
+  - id: reconcile
+    title: Fix what the review and checks found
+    needs: [review]
+    role:
+      name: fixer
+      agent: { mode: acceptEdits }
+      prompt: |
+        Change: {{ inputs.summary }}
+        Base: origin/{{ inputs.base }}
+
+        Adversarial review:
+        {{ inputs.review_objections }}
+
+        Reconcile per your instructions. Return `review_dispositions`,
+        needs-human items first, with the `npm run check` result you saw.
+    inputs: [summary, base, review_objections]
+    outputs:
+      review_dispositions: { type: string }
+
+  - id: check
+    title: Typecheck and tests
+    needs: [reconcile]
+    script: { run: check.sh }
+    timeout: 15m
+    on:
+      failure: { goto: reconcile, max_loops: 2 }
+
+  - id: snapshot
+    title: Record what would be published
+    needs: [check]
+    script: { run: snapshot.sh }
+    inputs: [base]
+    outputs:
+      tree: { type: string }
+      files: { type: string }
+    timeout: 5m
+
+  - id: describe
+    title: Write the commit and PR text
+    needs: [snapshot]
+    role:
+      name: shipper
+      prompt: |
+        Change: {{ inputs.summary }}
+        Base: origin/{{ inputs.base }}
+
+        Files to be published:
+        {{ inputs.files }}
+
+        Review dispositions:
+        {{ inputs.review_dispositions }}
+
+        Return `pr_title`, `commit_message` and `pr_body`.
+    inputs: [summary, base, files, review_dispositions]
+    outputs:
+      pr_title: { type: string }
+      commit_message: { type: string }
+      pr_body: { type: string }
+
+  - id: ship_gate
+    title: Push and open the pull request?
+    needs: [describe]
+    gate:
+      question: |
+        {{ steps.describe.outputs.pr_title }}
+
+        Files:
+        {{ steps.snapshot.outputs.files }}
+
+        Dispositions (read the needs-human items):
+        {{ steps.reconcile.outputs.review_dispositions }}
+
+        Commit message:
+        {{ steps.describe.outputs.commit_message }}
+
+        PR body:
+        {{ steps.describe.outputs.pr_body }}
+      choices:
+        ship: { label: Commit, push and open PR }
+        rework: { label: Rework, comment: required }
+        stop: { label: Stop, color: danger }
+    on:
+      rework: { goto: reconcile, max_loops: 3 }
+      stop: fail
+
+  - id: publish
+    title: Commit, push, open the PR
+    needs: [ship_gate]
+    script: { run: publish.sh }
+    inputs: [base, tree, pr_title, commit_message, pr_body]
+    outputs:
+      pr_number: { type: number }
+      pr_url: { type: string }
+      head_sha: { type: string }
+    timeout: 10m
+
+  - id: ci
+    title: Wait for CI
+    needs: [publish]
+    script: { run: wait-ci.sh, poll: 1m }
+    inputs: [pr_number, head_sha]
+    outcomes: [green, red]
+    timeout: 30m
+    on:
+      red: { goto: reconcile, max_loops: 2 }
+
+  - id: merge_gate
+    title: Merge it?
+    needs: [ci]
+    gate:
+      question: "CI passed on {{ steps.publish.outputs.pr_url }}. Merge it?"
+      choices:
+        merge: { label: Merge }
+        rework: { label: Rework, comment: required }
+        leave: { label: Leave the PR open }
+    on:
+      rework: { goto: reconcile, max_loops: 3 }
+      leave: end
+
+  - id: merge
+    title: Merge the pull request
+    needs: [merge_gate]
+    script: { run: merge-pr.sh }
+    inputs: [pr_number, head_sha]
+    outputs:
+      merge_commit: { type: string }
+    timeout: 5m
