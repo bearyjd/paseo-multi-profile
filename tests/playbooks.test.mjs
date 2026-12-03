@@ -64,4 +64,12 @@ describe("playbooks", () => {
     }
     expect(missing).toEqual([]);
   });
+
+  // A rework.md left in the feature directory would make every later build start as a rework.
+  it("make the builder consume rework.md so it applies to one pass", () => {
+    const build = playbooks.find(({ name }) => name === "build-feature.yaml").doc;
+    const prompt = build.steps.find((step) => step.id === "build").role.prompt;
+    expect(prompt).toContain("rework.md");
+    expect(prompt).toContain("rework.applied.md");
+  });
 });

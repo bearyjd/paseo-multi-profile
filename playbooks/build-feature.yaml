@@ -31,9 +31,12 @@ steps:
         Constraints: {{ inputs.constraints }}
 
         Rework: if {{ inputs.spec_dir }}/rework.md exists, this is a rework
-        pass. Read it first, inspect the existing working-tree changes, and fix
-        what it names. Do not start over or revert accepted work. If it does
-        not exist, this is the first pass.
+        pass. Read it first, then move it to {{ inputs.spec_dir }}/rework.applied.md
+        (replacing any older copy), so the feedback applies to this pass only
+        and a later build does not mistake it for a rework. Inspect the
+        existing working-tree changes, and fix what it names. Do not start
+        over or revert accepted work. If rework.md does not exist, this is the
+        first pass.
 
         Implement per your instructions. Return `build_report` listing, per
         slice: built / skipped / blocked, the `npm run check` result you saw,
@@ -87,7 +90,7 @@ steps:
     title: Accept the change?
     needs: [reconcile]
     gate:
-      question: Review the working-tree diff, the final report and every needs-human item. To rework, first write your feedback to <spec_dir>/rework.md (the gate comment does not reach the builder), then choose Rework. If the builder stopped at a probe slice, run the probe, then rebuild the remaining slices. Nothing has been committed.
+      question: Review the working-tree diff, the final report and every needs-human item. To rework, first write your feedback to <spec_dir>/rework.md (the gate comment does not reach the builder), then choose Rework (the builder moves it to rework.applied.md once it has read it). If the builder stopped at a probe slice, run the probe, then rebuild the remaining slices. Nothing has been committed.
       choices:
         accept: { label: Accept (you commit it) }
         rework: { label: Rework (feedback in rework.md), comment: required }
