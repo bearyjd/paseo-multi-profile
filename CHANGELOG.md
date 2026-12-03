@@ -4,7 +4,19 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+- Ship playbook: the approval gate lists every commit and the files a commit touched that the final diff hides, merge commits are refused, and CI counts as green only when the `check` job of the CI workflow succeeded. The merge is pinned to the approved head, and it refuses a pull request that was retargeted before the merge call. A retarget in the instant between that check and the merge cannot be prevented (gh pr merge has no base precondition); the check afterwards then reports that the merge went into another branch. The gate also shows the number of commits, with a note when the list is cut. Paths are read NUL separated, so a secret file inside a directory with a tab, newline or double quote in its name is still caught (a path with a tab or newline is refused outright). The pushed commit is the verified one, pushed by id, and a retry accepts only a commit with the approved message. A very long list of failed CI jobs is clipped so the result line stays parsable.
+- Playbook scripts refuse to run when playbooks/, paseo.json, package.json, package-lock.json or tests/ differ from origin/<base> (unless allowed). This catches mistakes and edits by a branch or an agent, not a script that was itself changed to skip the check.
+- Live-test playbook installs the resolved commit, never the branch name. The ref is looked up on origin first and then fetched, and a commit id origin does not have is refused. A successful restore is no longer reported as a failure, including after a restart that repeats it. A commit id that exists only in the workspace (never pushed to a branch of origin) is refused. A restore refused because the scripts changed on main meanwhile leaves the plugin on the test commit and prints the command to restore it by hand. The restore refuses to overwrite a plugin someone else changed, but a change made between its check and `paseo plugin update` can still be overwritten (a known limit that needs paseo support).
+- Release playbook: an interrupted prepare resumes only a release pull request that matches the requested bump (one commit on the audited main whose package.json, package-lock.json and CHANGELOG.md equal what prepare writes from the audited files, only the release date free), opens the pull request for a pushed branch that has none, and stops with undo steps if main moved during the prepare. The audit finds the last release from the published stable releases of origin's repository (one paginated query), however many newer draft, prerelease or unpublished tags there are, and the pull request calls name that repository.
+- Playbook script results stay under 3500 characters so the plugin's 4000-character output limit cannot cut them. Credentials in URLs are hidden in a script's summary, in its output values and in what the paseo, gh, npm, git commit and git push commands it runs print, and everything any command in a script writes to stderr is filtered the same way (asynchronously, so the last lines can arrive just after the script exits). The script tests run with the PLAYBOOK_*, GH_* and GITHUB_* variables removed (so shipping with allow_script_changes=yes still passes), kill a hung harness after a timeout, and fail when jq or git is missing (set SKIP_PLAYBOOK_SCRIPTS=1 to skip on purpose), do not depend on the locale, and check that every script step has a successful run whose outputs are exactly the ones that step declares.
+- Release playbook: a second model reviews the release pull request while CI runs, and the merge gate shows its objections and says not to merge when the review is blank.
+
+## [0.2.1] - 2026-12-03
+
 - The plugin manifest lists the three screenshots as its media.
+- Ship, release and live-test playbooks added.
+- Playbook fixes: the critic and code-reviewer roles pin their Codex model, and rework feedback reaches the builder through rework.md.
+- Release notes now come from this changelog, and the dev-latest prerelease follows main automatically.
 
 ## [0.2.0] - 2026-11-28
 
@@ -62,7 +74,8 @@ First release of paseo-multi-profile.
 
 Requires Paseo 0.17.4 or later.
 
-[Unreleased]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/bearyjd/paseo-multi-profile/releases/tag/v0.1.0

@@ -1,5 +1,5 @@
 title: Cut a release
-description: Audits what merged against the CHANGELOG, then runs release:prepare, has a second model review the release PR while CI runs, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace).
+description: Audits what merged against the CHANGELOG, then runs release:prepare, has a second model review the release PR while CI runs, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace). Known limits. Prepare re-checks main right before and after release.mjs runs but not during it, so main moving inside that short window is caught afterwards with undo instructions. A rerun adopts a leftover release pull request or pushed release branch only when it matches the requested bump, sits directly on the audited main and its package.json, package-lock.json and CHANGELOG.md equal what prepare would write from the audited files (only the release date may differ).
 
 inputs:
   bump:
@@ -17,6 +17,8 @@ steps:
     outputs:
       unreleased: { type: string }
       last_tag: { type: string }
+      main_sha: { type: string }
+      tag_warning: { type: string }
     timeout: 5m
 
   - id: audit
@@ -26,13 +28,16 @@ steps:
       name: release-auditor
       prompt: |
         Requested bump: {{ inputs.bump }}
-        Last release tag: {{ inputs.last_tag }}
+        Audited commit: {{ inputs.main_sha }} (origin/main)
+        Last published release tag: {{ inputs.last_tag }} ("none" means no release yet: audit the whole history)
+        Tag warnings: {{ inputs.tag_warning }}
+        Compare with: git log <last tag>..{{ inputs.main_sha }}
 
         Unreleased section of CHANGELOG.md:
         {{ inputs.unreleased }}
 
         Return `release_audit`.
-    inputs: [bump, last_tag, unreleased]
+    inputs: [bump, last_tag, unreleased, main_sha, tag_warning]
     outputs:
       release_audit: { type: string }
 
@@ -59,7 +64,7 @@ steps:
     title: Open the release pull request
     needs: [prepare_gate]
     script: { run: release-prepare.sh }
-    inputs: [bump]
+    inputs: [bump, main_sha]
     outputs:
       version: { type: string }
       pr_url: { type: string }
@@ -74,16 +79,24 @@ steps:
       name: change-reviewer
       prompt: |
         This is a release pull request, not a feature: {{ inputs.pr_url }}
-        Version: {{ inputs.version }}. Review commit {{ inputs.head_sha }}
-        against origin/main (git diff origin/main {{ inputs.head_sha }}).
+        Version: {{ inputs.version }}. Review commit {{ inputs.head_sha }}.
+
+        Read the change with: git diff origin/main...{{ inputs.head_sha }}
+        (three dots: only what the release commit changed, even if main has
+        moved). Read file contents with git show {{ inputs.head_sha }}:<path>.
+        You are in the main checkout, which is not the release commit: ignore
+        its working tree, untracked files and any test results there, and do not
+        run npm run check.
 
         Check that the diff contains only the version bump in package.json and
         package-lock.json (all three version fields agree) and the rolled
         CHANGELOG.md section: the heading, date and compare links are right, the
         entries are what merged since the last tag, and nothing unrelated is
         included. Report anything that would make the tag or release wrong.
-        Ignore the usual rule about a missing Unreleased entry here. Return
-        `review_objections`.
+        Ignore the usual rule about a missing Unreleased entry here.
+
+        Return `review_objections`: either the numbered objections, or exactly
+        the words No objections. It must never be blank.
     inputs: [version, pr_url, head_sha]
     outputs:
       review_objections: { type: string }
@@ -103,9 +116,9 @@ steps:
     needs: [ci, review]
     gate:
       question: |
-        CI passed on {{ steps.prepare.outputs.pr_url }} (version {{ steps.prepare.outputs.version }}).
+        {{ steps.prepare.outputs.pr_url }} (version {{ steps.prepare.outputs.version }}). The CI step finished green, or the pull request was already merged.
 
-        Adversarial review (read it before merging):
+        Adversarial review (read it before merging). If it is blank or does not say No objections or list numbered objections, the review did not run properly: do not merge.
         {{ steps.review.outputs.review_objections }}
 
         Merge it?

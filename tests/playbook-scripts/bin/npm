@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake npm for tests/playbook-scripts/harness.sh: `npm ci` succeeds, `npm run check` succeeds unless $FAKE/npm_fail exists.
+echo "npm $*" >> "$FAKE/log"
+if [ "$1" = run ] && [ -f "$FAKE/npm_fail" ]; then echo "simulated failure of npm $*"; exit 1; fi
