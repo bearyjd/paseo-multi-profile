@@ -489,5 +489,31 @@ echo '[{"headBranch":"v'"$ver"'","status":"completed","conclusion":"failure","ur
 echo '[{"headBranch":"v'"$ver"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"; echo '{"url":"R","isDraft":false,"isPrerelease":false}' >"$FAKE/release.json"
 expect "wait-release: released" 0 '"release_url":"R"' wait-release.sh $V
 
+echo "## release review check"
+R=PLAYBOOK_INPUT_REVIEW_OBJECTIONS
+expect "review-check: an empty review is refused" 1 "blank" review-check.sh "$R="
+expect "review-check: a whitespace-only review is refused" 1 "blank" review-check.sh "$R=   
+  
+"
+expect "review-check: prose that is neither form is refused" 1 "neither exactly" review-check.sh "$R=Looks fine to me, nothing found."
+expect "review-check: a bare number is not a list" 1 "neither exactly" review-check.sh "$R=12 files changed"
+expect "review-check: No objections" 0 '"review_verdict":"No objections"' review-check.sh "$R=No objections"
+expect "review-check: No objections, lower case, with a full stop" 0 '"review_verdict":"No objections"' review-check.sh "$R=no objections."
+expect "review-check: No objections in bold after blank lines" 0 '"review_verdict":"No objections"' review-check.sh "$R=
+
+**No objections**"
+expect "review-check: numbered objections are counted" 0 '"review_verdict":"2 numbered objection(s)"' review-check.sh "$R=1. **High** the version in package-lock.json differs
+   evidence line
+2. **Low** the date is a day off"
+expect "review-check: a numbered list with a closing parenthesis" 0 '"review_verdict":"1 numbered objection(s)"' review-check.sh "$R=1) one thing"
+expect "review-check: a huge malformed review keeps the failure line short" 1 "neither exactly" review-check.sh "$R=$(printf 'x%.0s' $(seq 1 6000))"
+check "review-check: the failure line stays under 3500 characters" '[ ${#last} -lt 3500 ]'
+
+echo "## ci result in the output"
+view "[$ok]"; expect "ci: green says the required check passed" 0 '"ci_result":"required check passed"' wait-ci.sh "${C[@]}"
+view "[$(cr check CI COMPLETED FAILURE)]"; expect "ci: red says the required check failed" 0 '"ci_result":"required check failed"' wait-ci.sh "${C[@]}"
+view "[$ok]"; jq '.state = "MERGED"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
+expect "ci: an already merged PR is told apart from a verified green one" 0 'already merged, checks not examined' wait-ci.sh "${C[@]}"
+
 echo "passed $pass failed $fail"
 [ "$fail" = 0 ]

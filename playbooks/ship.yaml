@@ -157,6 +157,8 @@ steps:
     needs: [publish]
     script: { run: wait-ci.sh, poll: 1m }
     inputs: [pr_number, head_sha, base, allow_script_changes]
+    outputs:
+      ci_result: { type: string }
     outcomes: [green, red]
     timeout: 30m
     on:
@@ -166,7 +168,7 @@ steps:
     title: Merge it?
     needs: [ci]
     gate:
-      question: "CI passed on {{ steps.publish.outputs.pr_url }}. Merge it?"
+      question: "{{ steps.publish.outputs.pr_url }}. CI result: {{ steps.ci.outputs.ci_result }}. Merge it?"
       choices:
         merge: { label: Merge }
         rework: { label: Rework, comment: required }
