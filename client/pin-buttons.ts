@@ -2,6 +2,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 
 /** The largest page the host serves. */
 const PAGE = 200;
+const RETRY_MS = 5000;
 
 type Entry = { id: string; pinnedAt?: string | null };
 type Button = { pinned: boolean; remove(): unknown };
@@ -65,35 +66,65 @@ export function startPinButtons(client: PluginClientContext): () => void {
     }
   }
 
-  const report = (error: unknown) => console.error("Pin buttons could not follow workspaces", error);
-
   let release = () => {};
-  void client.paseo.workspaces
-    .list({ subscribe: {}, page: { limit: PAGE } })
-    .then(({ subscription }) => {
-      const close = () => void subscription.release().catch(report);
-      if (stopped) return close();
-      const unsubscribe = subscription.subscribe({
-        snapshot: (snapshot) => void load(snapshot).catch(report),
-        update: (message) => {
-          if (stopped || message.type !== "workspace_update") return;
-          const update = message.payload;
-          const id = update.kind === "upsert" ? update.workspace.id : update.id;
-          touched.add(id);
-          if (update.kind === "upsert") apply(update.workspace);
-          else drop(id);
-        },
-        error: report,
-      });
-      release = () => {
-        unsubscribe();
-        close();
-      };
-    })
-    .catch(report);
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped on every restart, so callbacks of an abandoned subscription are ignored. */
+  let attempt = 0;
+
+  /** Starts over after a delay. Buttons stay meanwhile; the new snapshot reconciles them. */
+  function restart(error: unknown) {
+    console.error("Pin buttons could not follow workspaces; retrying", error);
+    if (stopped || retry) return;
+    attempt++;
+    generation++;
+    release();
+    release = () => {};
+    retry = setTimeout(() => {
+      retry = null;
+      connect();
+    }, RETRY_MS);
+  }
+
+  function connect() {
+    const current = ++attempt;
+    const stale = () => stopped || current !== attempt;
+    const failed = (error: unknown) => {
+      if (!stale()) restart(error);
+    };
+    void client.paseo.workspaces
+      .list({ subscribe: {}, page: { limit: PAGE } })
+      .then(({ subscription }) => {
+        const close = () =>
+          void subscription.release().catch((error) => console.error("Pin buttons could not unsubscribe", error));
+        if (stale()) return close();
+        let unsubscribe = () => {};
+        release = () => {
+          unsubscribe();
+          close();
+        };
+        unsubscribe = subscription.subscribe({
+          snapshot: (snapshot) => {
+            if (!stale()) void load(snapshot).catch(failed);
+          },
+          update: (message) => {
+            if (stale() || message.type !== "workspace_update") return;
+            const update = message.payload;
+            const id = update.kind === "upsert" ? update.workspace.id : update.id;
+            touched.add(id);
+            if (update.kind === "upsert") apply(update.workspace);
+            else drop(id);
+          },
+          error: failed,
+        });
+      })
+      .catch(failed);
+  }
+
+  connect();
 
   return () => {
     stopped = true;
+    if (retry) clearTimeout(retry);
     release();
     for (const id of [...buttons.keys()]) drop(id);
   };

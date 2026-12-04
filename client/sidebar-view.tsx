@@ -13,7 +13,7 @@ import * as pluginUi from "@getpaseo/plugin/client/ui";
 import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { projectSections } from "./project-sections";
-import { mergeVisits } from "./visit-history";
+import { mergeVisits, unsavedVisits } from "./visit-history";
 import { assignProfile } from "./assign";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
@@ -448,22 +448,29 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const profileState = useSettings(profilesSettings);
   const activeState = useSettings(activeSettings);
   const history = useSettings(workspaceHistorySettings);
-  /** Visits not saved yet: quick switches and failed saves must not lose any. */
-  const unsaved = useRef(new Map<string, number>());
   const flushing = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [flush, setFlush] = useState(0);
   const selectedKey = props.active.workspace?.key ?? null;
   useEffect(() => {
     if (!selectedKey) return;
-    unsaved.current.set(selectedKey, Date.now());
+    unsavedVisits.set(selectedKey, Date.now());
     setFlush((count) => count + 1);
   }, [selectedKey]);
   useEffect(() => {
+    if (history.status === "error") {
+      // A failed read is not retried by the host, so ask again later.
+      retryTimer.current ??= setTimeout(() => {
+        retryTimer.current = null;
+        void history.reload();
+        setFlush((count) => count + 1);
+      }, 5000);
+      return;
+    }
     if (history.status !== "ready" || history.saving) return;
-    if (flushing.current || retryTimer.current || unsaved.current.size === 0) return;
+    if (flushing.current || retryTimer.current || unsavedVisits.size === 0) return;
     flushing.current = true;
-    const batch = [...unsaved.current];
+    const batch = [...unsavedVisits];
     const retryLater = () => {
       flushing.current = false;
       retryTimer.current = setTimeout(() => {
@@ -479,7 +486,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
         if (!saved) return retryLater();
         flushing.current = false;
         for (const [key, time] of batch) {
-          if (unsaved.current.get(key) === time) unsaved.current.delete(key);
+          if (unsavedVisits.get(key) === time) unsavedVisits.delete(key);
         }
         setFlush((count) => count + 1);
       }, retryLater);
@@ -487,6 +494,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   useEffect(
     () => () => {
       if (retryTimer.current) clearTimeout(retryTimer.current);
+      retryTimer.current = null;
     },
     [],
   );
@@ -527,7 +535,9 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const activeSubagents = useAgents({
     where: (agent) =>
       agent.parentAgent !== null &&
-      (agent.status === "running" || agent.status === "initializing"),
+      (agent.status === "running" ||
+        agent.status === "initializing" ||
+        (agent.backgroundWork?.count ?? 0) > 0),
     groupBy: (agent) => [
       `workspace:${agent.workspace.key}`,
       ...(agent.parentAgent ? [`parent:${agent.parentAgent.key}`] : []),

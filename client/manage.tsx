@@ -202,6 +202,8 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
       { ...sidebarSettings.values, recentLimit: recentLimitValue },
       sidebarSettings.revision,
     );
+    // A refused save means this screen's revision is old; read the new one so Save works again.
+    if (!saved) await sidebarSettings.reload();
     // Keep anything typed while the save was pending.
     if (saved) setRecentLimit((typed) => (typed === submitted ? "" : typed));
   }

@@ -9,3 +9,9 @@ export function mergeVisits(
   for (const [key, time] of visits) merged.set(key, Math.max(time, merged.get(key) ?? 0));
   return Object.fromEntries([...merged].sort(([, a], [, b]) => b - a).slice(0, MAX_RECENT_WORKSPACES));
 }
+
+/**
+ * Visits not saved yet. It lives outside the sidebar view so that closing the view during a save,
+ * or between retries, does not lose them.
+ */
+export const unsavedVisits = new Map<string, number>();

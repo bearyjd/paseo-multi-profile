@@ -68,6 +68,38 @@ describe("header pin buttons", () => {
   });
 });
 
+describe("header pin button recovery", () => {
+  it.each(["subscribe", "page"])("starts over after a failed %s request", async (failure) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const host = fake();
+      const list = host.client.paseo.workspaces.list;
+      const working = list.getMockImplementation()!;
+      let fail = true;
+      list.mockImplementation(async (options: any) => {
+        if (fail && (failure === "subscribe") === !!options.subscribe) {
+          fail = false;
+          throw new Error("timeout");
+        }
+        return working(options);
+      });
+      const stop = startPinButtons(host.client);
+      await vi.advanceTimersByTimeAsync(0);
+      if (failure === "page") host.snapshot(["a"], "next");
+      await vi.advanceTimersByTimeAsync(5000);
+      host.snapshot(["a"], "next");
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...host.live.keys()].sort()).toEqual(["a", "b"]);
+      stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 describe("visit history", () => {
   it("keeps every unsaved visit and the newest time", () => {
     expect(mergeVisits({ a: 5 }, [["a", 3], ["b", 7], ["c", 8]])).toEqual({ c: 8, b: 7, a: 5 });
