@@ -15,7 +15,10 @@ commit_of() {
   git ls-remote origin "$1" "$1^{}" | tail -n 1 | cut -f1
 }
 case "$2" in
-  ls) cat "$FAKE/plugins.json" ;;
+  ls)
+    # A listing that cannot be read (the daemon is down): the harness creates $FAKE/ls_fail.
+    if [ -f "$FAKE/ls_fail" ]; then cat "$FAKE/ls_fail" >&2; exit 1; fi
+    cat "$FAKE/plugins.json" ;;
   update)
     jq --arg id "$3" --arg c "$(commit_of "$ref")" 'map(if .id == $id then .commit = $c else . end)' "$FAKE/plugins.json" >"$FAKE/p" && mv "$FAKE/p" "$FAKE/plugins.json"
     echo '{}' ;;

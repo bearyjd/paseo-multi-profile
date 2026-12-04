@@ -14,24 +14,98 @@ exec 2> >(redact >&2)
 # on stderr, where the run history keeps them. Its exit status is the command's.
 run_redacted() { "$@" 2>&1 | redact >&2; }
 
-# emit <outcome|""> <summary> [outputs-json]: an empty outcome means the step's first one.
-# Declared outputs must be non-empty strings: use "none" for an empty value.
-emit() {
-  local outputs=${3:-} summary
-  [ -n "$outputs" ] || outputs='{}'
-  summary=$(printf '%s' "$2" | redact)
-  # Every string in the outputs gets the same treatment as the summary (the JSON text itself is
-  # not run through sed, which could cut across two strings).
-  jq -cn --arg outcome "$1" --arg summary "$summary" --argjson outputs "$outputs" \
+# _bytecut MAX TEXT: the first MAX bytes of TEXT (LC_ALL=C), shortened to end on a character boundary.
+# Bytes, not characters: the plugin counts UTF-16 units, which are never more than the bytes.
+_bytecut() {
+  local LC_ALL=C max=$1 text=$2 cut i b
+  if [ "${#text}" -le "$max" ]; then printf '%s' "$text"; return 0; fi
+  cut=${text:0:max}
+  # Drop an incomplete multi-byte sequence at the end (look back over at most 3 bytes).
+  for i in 1 2 3; do
+    [ "${#cut}" -ge "$i" ] || break
+    b=$(printf '%d' "'${cut:${#cut}-i:1}")
+    [ "$b" -lt 0 ] && b=$((b + 256))
+    if [ "$b" -ge 192 ]; then
+      # A lead byte: complete only if its whole sequence is present.
+      local need=2
+      [ "$b" -ge 224 ] && need=3
+      [ "$b" -ge 240 ] && need=4
+      [ "$i" -ge "$need" ] || cut=${cut:0:${#cut}-i}
+      break
+    elif [ "$b" -lt 128 ]; then
+      break
+    fi
+  done
+  printf '%s' "$cut"
+}
+
+# clip MAX TEXT: credentials in TEXT are hidden first, then TEXT is cut to MAX BYTES (on a character
+# boundary) and, when cut, a newline and "... (N more bytes omitted)" follow. Pass raw text: never
+# cut text before it gets here (a cut between a credential and its @host would hide nothing).
+clip() {
+  local max=$1 text total
+  text=$(printf '%s' "$2" | redact)
+  total=$(printf '%s' "$text" | LC_ALL=C wc -c | tr -d ' ')
+  if [ "$total" -le "$max" ]; then
+    printf '%s' "$text"
+  else
+    local head
+    head=$(_bytecut "$max" "$text")
+    printf '%s\n... (%d more bytes omitted)' "$head" "$((total - $(printf '%s' "$head" | LC_ALL=C wc -c | tr -d ' ')))"
+  fi
+}
+
+# _final_line OUTCOME SUMMARY OUTPUTS-JSON: the result line exactly as emit prints it (credentials in
+# string values hidden, an empty outcome left out).
+_final_line() {
+  jq -cn --arg outcome "$1" --arg summary "$2" --argjson outputs "$3" \
     '{summary: $summary, outputs: ($outputs | walk(if type == "string" then gsub("(?<scheme>https?://)[^/@\\s]+@"; "\(.scheme)***@") else . end))}
      + (if $outcome == "" then {} else {outcome: $outcome} end)'
+}
+
+# fit_line SUMMARY OUTPUTS-JSON: succeeds when emit would print that result line without dying, that is
+# when the line, serialized the way emit does it (JSON escaping can nearly double names with quotes or
+# backslashes), stays under 3400 bytes with the whole SUMMARY. Never exits. A script that builds
+# budget-limited outputs calls this in its shrink loop BEFORE emit, and emit only dies as a last resort.
+fit_line() {
+  local line _empty_outputs='{}'
+  line=$(_final_line "" "$(printf '%s' "$1" | redact)" "${2:-$_empty_outputs}") || return 1
+  [ "$(printf '%s' "$line" | LC_ALL=C wc -c | tr -d ' ')" -lt 3400 ]
+}
+
+# emit <outcome|""> <summary> [outputs-json]: an empty outcome means the step's first one.
+# Declared outputs must be non-empty strings: use "none" for an empty value.
+# The final line is guaranteed under 3400 bytes (the plugin keeps the last 4000 UTF-16 units of stdout):
+# the summary is shortened when needed; outputs that are too long on their own are an error (use
+# fit_line first and shrink the budgets, so this never happens).
+emit() {
+  local outputs=${3:-} summary line size room
+  [ -n "$outputs" ] || outputs='{}'
+  summary=$(printf '%s' "$2" | redact)
+  line=$(_final_line "$1" "" "$outputs")
+  size=$(printf '%s' "$line" | LC_ALL=C wc -c | tr -d ' ')
+  [ "$size" -lt 3400 ] || die "the declared outputs alone are $size bytes; the result line must stay under 3400"
+  line=$(_final_line "$1" "$summary" "$outputs")
+  size=$(printf '%s' "$line" | LC_ALL=C wc -c | tr -d ' ')
+  if [ "$size" -ge 3400 ]; then
+    room=$(printf '%s' "$summary" | LC_ALL=C wc -c | tr -d ' ')
+    while [ "$size" -ge 3400 ]; do
+      room=$((room - 100 - (size - 3400)))
+      [ "$room" -gt 0 ] || room=0
+      line=$(_final_line "$1" "$(_bytecut "$room" "$summary")... (shortened)" "$outputs")
+      size=$(printf '%s' "$line" | LC_ALL=C wc -c | tr -d ' ')
+      [ "$room" -gt 0 ] || break
+    done
+  fi
+  printf '%s\n' "$line"
 }
 
 die() {
   local message
   message=$(printf '%s' "$1" | redact)
   printf '%s\n' "$message" >&2
-  jq -cn --arg summary "$message" '{summary: $summary}'
+  # The JSON line stays well under the limit (a quote or control character can double in size).
+  jq -cn --arg summary "$(_bytecut 1500 "$message")" '{summary: $summary}'
   exit 1
 }
 
@@ -82,62 +156,136 @@ secret_names() {
 # unless the run was started with allow_script_changes=yes. This catches edits by a branch, a
 # fixer agent or a mistake; it cannot stop a script that is itself malicious, which would skip
 # this check.
+# MODE strict (default) compares with the TIP of origin/BASE: use it for every step that runs branch
+# code before anything is approved, so code main has since withdrawn cannot run. MODE fork compares
+# with the merge-base of HEAD and origin/BASE, so only what this checkout changed counts: use it for
+# steps that wait on long human or CI time while main moves on.
 scripts_unchanged() {
-  local base=${1:-main} changed untracked fork
+  local base=${1:-main} mode=${2:-strict} changed untracked ref
+  case "$mode" in strict | fork) ;; *) die "unknown scripts_unchanged mode: $mode" ;; esac
   local -a paths=(playbooks paseo.json package.json package-lock.json tests)
   # The base is checked even when the guard is skipped: callers pass it on to git fetch.
   [[ $base =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable base: $base"
   [ "${PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES:-no}" != yes ] || return 0
-  git fetch --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" || die "could not fetch origin/$base"
+  git fetch --quiet --no-tags origin "+refs/heads/$base:refs/remotes/origin/$base" || die "could not fetch origin/$base"
   git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null || die "origin/$base is not a commit after the fetch"
-  # What matters is what THIS checkout changed since it left the base (commits of the branch,
-  # uncommitted and untracked files), not whether the base has moved on meanwhile: a release run
-  # sits on the audited main for half an hour while other work lands on main.
-  fork=$(git merge-base HEAD "refs/remotes/origin/$base") || die "no common history with origin/$base"
-  changed=$(git diff --name-only "$fork" -- "${paths[@]}") || die "could not compare with origin/$base"
+  if [ "$mode" = fork ]; then
+    # What matters is what THIS checkout changed since it left the base, not whether the base has
+    # moved on meanwhile: a release run waits half an hour while other work lands on main.
+    ref=$(git merge-base HEAD "refs/remotes/origin/$base") || die "no common history with origin/$base"
+  else
+    ref="refs/remotes/origin/$base"
+  fi
+  changed=$(git diff --name-only "$ref" -- "${paths[@]}") || die "could not compare with origin/$base"
   untracked=$(git ls-files --others --exclude-standard -- "${paths[@]}") || die "could not list untracked files"
   changed=$(printf '%s\n%s\n' "$changed" "$untracked" | LC_ALL=C sort -u | sed '/^$/d')
-  [ -z "$changed" ] || die "refusing to run: these files differ from origin/$base (as it was where this checkout left it), and scripts run with the Paseo daemon's credentials:
+  [ -z "$changed" ] || die "refusing to run: these files differ from origin/$base ($mode comparison), and scripts run with the Paseo daemon's credentials:
 $changed
 Review them, then start the run again with allow_script_changes=yes, or update the branch."
 }
 
-# clip MAX TEXT: TEXT unchanged if at most MAX characters, else the first MAX characters,
-# a newline and "... (N more characters omitted)".
-clip() {
-  local max=$1 text=$2
-  if [ "${#text}" -le "$max" ]; then
-    printf '%s' "$text"
-  else
-    printf '%s\n... (%d more characters omitted)' "${text:0:max}" "$((${#text} - max))"
+
+_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# _url_repo URL: prints owner/repo of a GitHub URL, the same URLs scripts/lib/release-core.mjs parseRepo
+# accepts (https://[userinfo@]github.com/o/r[.git] or git@github.com:o/r[.git]; the userinfo is
+# never printed). Fails, printing nothing, for anything else.
+_url_repo() {
+  local url=$1 owner repo
+  url=${url#"${url%%[![:space:]]*}"}
+  url=${url%"${url##*[![:space:]]}"}
+  [[ $url =~ ^(https://([^/@[:space:]]*@)?github\.com/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] || return 1
+  owner=${BASH_REMATCH[3]} repo=${BASH_REMATCH[4]}
+  [ "${repo%.git}" = "" ] || repo=${repo%.git}
+  printf '%s/%s' "$owner" "$repo"
+}
+
+# Sets REPO to owner/repo of the origin remote. Every gh call passes --repo "$REPO", so gh never
+# picks another repository from the daemon environment (GH_REPO). A GH_REPO naming another repository
+# is refused (owner/repo compare without regard to case). Fetch and push URLs may differ: every push
+# URL must name the same repository as the fetch URL. No message ever prints a URL (it may hold credentials).
+# shellcheck disable=SC2034  # REPO is read by the scripts that source this file
+origin_repo() {
+  local url pushes push found
+  url=$(git remote get-url origin) || die "no origin remote"
+  REPO=$(_url_repo "$url") || die "cannot read owner/repo from the origin URL (expected https://github.com/o/r or git@github.com:o/r)"
+  pushes=$(git remote get-url --push --all origin) || die "could not read the push URLs of origin"
+  found=0
+  while IFS= read -r push; do
+    [ -n "$push" ] || continue
+    found=1
+    push=$(_url_repo "$push") || die "a push URL of origin is not a GitHub URL this tooling can read: refusing to act"
+    [ "$(_lower "$push")" = "$(_lower "$REPO")" ] || die "origin fetches $REPO but pushes to another repository: refusing to act"
+  done <<<"$pushes"
+  [ "$found" = 1 ] || die "origin has no push URL"
+  if [ -n "${GH_REPO:-}" ] && [ "$(_lower "$GH_REPO")" != "$(_lower "$REPO")" ]; then
+    die "GH_REPO is $GH_REPO but origin is $REPO: refusing to act on another repository"
   fi
+}
+
+# _origin_ref NAME: asks origin what branch or tag NAME is. Sets _REF_KIND (none, branch or tag) and
+# _REF_COMMIT (the commit; an annotated tag is peeled). Dies when NAME is both a branch and a tag.
+_origin_ref() {
+  local name=$1 found
+  found=$(git ls-remote origin "refs/heads/$name" "refs/tags/$name" "refs/tags/$name^{}") || die "ls-remote failed"
+  _REF_KIND=none _REF_COMMIT=""
+  [ -n "$found" ] || return 0
+  if grep -q $'\trefs/heads/' <<<"$found" && grep -q $'\trefs/tags/' <<<"$found"; then
+    die "'$name' is both a branch and a tag on origin"
+  fi
+  grep -q $'\trefs/tags/' <<<"$found" && _REF_KIND=tag || _REF_KIND=branch
+  # An annotated tag lists the tag object and, with ^{}, the commit.
+  _REF_COMMIT=$(awk '/\^\{\}$/ {peeled=$1} NR==1 {first=$1} END {print peeled ? peeled : first}' <<<"$found")
+}
+
+# _fetch_tag NAME COMMIT: fetches the tag NAME (no ref is named after the tag, so a tag deleted on
+# origin and made again, or a tag build next to build/next, never collides with an old one) and
+# keeps its commit reachable under a private ref named after the COMMIT. Dies when the tag moved.
+_fetch_tag() {
+  local name=$1 commit=$2
+  git fetch --quiet --no-tags origin "refs/tags/$name" || die "could not fetch tag $name"
+  [ "$(git rev-parse --verify --quiet "FETCH_HEAD^{commit}")" = "$commit" ] || die "tag $name moved while it was being fetched"
+  git update-ref "refs/paseo-resolve/$commit" "$commit" || die "could not keep $commit"
 }
 
 # Sets RESOLVED to the commit a branch, tag or full commit names on origin, and makes sure the
 # commit exists here: a commit that is not local is fetched by its id, and the step dies when
 # origin cannot give it (a made-up 40-character id, or a branch deleted since).
+# A tag is accepted even when no branch holds its commit. A raw commit id must be contained in a
+# branch of origin, EXCEPT when REQUESTED (the second argument: what the person originally asked for,
+# after an earlier step pinned it to this id) is a tag on origin that still points at exactly this
+# commit. Resolving the requested ref and installing the result thus follow one rule.
 # shellcheck disable=SC2034  # RESOLVED is read by the scripts that source this file
 resolve_ref() {
-  local ref=$1 found
+  local ref=$1 requested=${2:-}
   [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable ref: $ref"
   if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then
     RESOLVED=$ref
-  else
-    found=$(git ls-remote origin "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}") || die "ls-remote failed"
-    [ -n "$found" ] || die "origin has no branch or tag '$ref' (push it first)"
-    if grep -q $'\trefs/heads/' <<<"$found" && grep -q $'\trefs/tags/' <<<"$found"; then
-      die "'$ref' is both a branch and a tag on origin"
+    if [ -n "$requested" ] && [[ $requested =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && ! [[ $requested =~ ^[0-9a-f]{40}$ ]]; then
+      _origin_ref "$requested"
+      if [ "$_REF_KIND" = tag ] && [ "$_REF_COMMIT" = "$RESOLVED" ]; then
+        _fetch_tag "$requested" "$RESOLVED"
+        return 0
+      fi
     fi
-    # An annotated tag lists the tag object and, with ^{}, the commit.
-    RESOLVED=$(awk '/\^\{\}$/ {peeled=$1} NR==1 {first=$1} END {print peeled ? peeled : first}' <<<"$found")
+  else
+    _origin_ref "$ref"
+    [ "$_REF_KIND" != none ] || die "origin has no branch or tag '$ref' (push it first)"
+    RESOLVED=$_REF_COMMIT
+    if [ "$_REF_KIND" = tag ]; then
+      # The ref advertised is a tag: fetch exactly that tag and accept its commit; no branch has to
+      # contain it (the branch may be deleted).
+      _fetch_tag "$ref" "$RESOLVED"
+      return 0
+    fi
   fi
   if ! git cat-file -e "$RESOLVED^{commit}" 2>/dev/null; then
-    git fetch --quiet origin "$RESOLVED" 2>/dev/null || true
+    git fetch --quiet --no-tags origin "$RESOLVED" 2>/dev/null || true
     git cat-file -e "$RESOLVED^{commit}" 2>/dev/null || die "origin does not have the commit $RESOLVED for '$ref' (not fetched)"
   fi
   # A commit that exists here may exist only here (made in the workspace, never pushed): it must be
   # reachable from a branch on origin (--prune: a branch deleted on origin must not count).
-  git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*' || die "fetch failed"
+  git fetch --quiet --no-tags --prune origin '+refs/heads/*:refs/remotes/origin/*' || die "fetch failed"
   [ -n "$(git for-each-ref --count=1 --contains "$RESOLVED" refs/remotes/origin)" ] ||
     die "$RESOLVED ('$ref') is not on origin, push it first"
 }

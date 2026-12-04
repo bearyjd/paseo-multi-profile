@@ -6,7 +6,8 @@ base=${PLAYBOOK_INPUT_BASE:?}
 feature_branch "$base"
 branch=$BRANCH
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated for the Paseo daemon"
-scripts_unchanged "$base"
+origin_repo
+scripts_unchanged "$base" strict
 git fetch --quiet origin "$base" || die "could not fetch origin/$base"
 [ -z "$(git diff --name-only --diff-filter=U)" ] || die "unresolved merge conflicts"
 ahead=$(git rev-list --count "origin/$base..HEAD")

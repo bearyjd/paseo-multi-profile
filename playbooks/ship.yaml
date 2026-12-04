@@ -1,5 +1,5 @@
 title: Ship a change
-description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ were changed in this checkout since it left origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
+description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ were changed in this checkout since it left origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. Steps that run the branch's code before anything is approved (preflight, check, snapshot) compare with the current tip of origin/<base>; the steps that wait on CI or a human (publish, ci, merge) compare with the commit where this checkout left the base, so main moving on meanwhile does not block them. Every gh call names the repository of the origin remote with --repo, and the run is refused when GH_REPO names another repository. CI is judged by the required check run (named check, in the workflow named CI), matched by those display names only, with no lookup of the workflow file (known limit, another workflow that uses the same names (CI / check) could satisfy it). Every check of the pull request is counted, and one of unknown shape never counts as passed. The repository of origin is recorded at the approval (approved_repo), and publish and merge refuse if origin points elsewhere by then (for example a fork). The strict guard (snapshot) and the fork guard (publish) can disagree about the same approved tree, for example a branch that cherry-picked protected files from the base passes strict, but its merge base predates them, so publish refuses; such a branch must be rebased onto the base. The merge step looks at CI again right before merging, refusing unless it is still green. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
 
 inputs:
   summary:
@@ -82,6 +82,7 @@ steps:
       extra_files: { type: string }
       approved_branch: { type: string }
       approved_head: { type: string }
+      approved_repo: { type: string }
     timeout: 5m
 
   - id: describe
@@ -145,7 +146,7 @@ steps:
     title: Commit, push, open the PR
     needs: [ship_gate]
     script: { run: publish.sh }
-    inputs: [base, allow_script_changes, tree, approved_branch, approved_head, pr_title, commit_message, pr_body]
+    inputs: [base, allow_script_changes, tree, approved_branch, approved_head, approved_repo, pr_title, commit_message, pr_body]
     outputs:
       pr_number: { type: number }
       pr_url: { type: string }
@@ -181,7 +182,7 @@ steps:
     title: Merge the pull request
     needs: [merge_gate]
     script: { run: merge-pr.sh }
-    inputs: [pr_number, head_sha, base, allow_script_changes]
+    inputs: [pr_number, head_sha, base, approved_repo, allow_script_changes]
     outputs:
       merge_commit: { type: string }
     timeout: 5m

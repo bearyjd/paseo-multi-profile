@@ -3,7 +3,8 @@
 . "$(dirname "$0")/lib.sh"
 
 base=${PLAYBOOK_INPUT_BASE:?}
-scripts_unchanged "$base"
+scripts_unchanged "$base" strict
+origin_repo
 feature_branch "$base"
 head=$(git rev-parse HEAD)
 tree=$(worktree_tree)
@@ -12,7 +13,7 @@ fork=$(git merge-base "origin/$base" HEAD) || die "no common history with origin
 # which would hide a secret file name from the end-anchored pattern.
 diff_z=$(mktemp) && log_z=$(mktemp) && trap 'rm -f "$diff_z" "$log_z"' EXIT
 git diff --no-renames --name-status -z "$fork" "$tree" >"$diff_z" || die "git diff failed"
-git log --no-renames --diff-filter=AM --name-only -z --pretty=format: "$fork..HEAD" >"$log_z" || die "git log failed"
+git log --no-renames --diff-filter=AMTCR --name-only -z --pretty=format: "$fork..HEAD" >"$log_z" || die "git log failed"
 [ -s "$diff_z" ] || die "nothing differs from origin/$base"
 
 # Safe for display: control characters other than the line break replaced.
@@ -53,31 +54,43 @@ touched_all=$(git log --no-renames --name-only -z --pretty=format: "$fork..HEAD"
 final_sorted=$(printf '%s' "$final_names" | LC_ALL=C sort -u)
 extra=$(LC_ALL=C comm -23 <(printf '%s\n' "$touched_all") <(printf '%s\n' "$final_sorted") | sed '/^$/d' | display)
 commit_count=$(git rev-list --no-merges --count "$fork..HEAD")
-commit_lines=$(git log --no-merges --pretty='format:%h %s' "$fork..HEAD" | display)
+# Credentials are hidden BEFORE any cut: a cut between a credential and its @host would leave it visible.
+commit_lines=$(git log --no-merges --pretty='format:%h %s' "$fork..HEAD" | display | redact)
 
-# Commit list: each line clipped, as many lines as fit in $1 characters, then a count of the rest.
+# Sizes are counted in bytes (LC_ALL=C): the plugin counts UTF-16 units, which are never more than bytes.
+bytes() { printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '; }
+
+# Commit list: each line cut to 100 characters (the text is already redacted), as many lines as fit
+# in $1 bytes, then a count of the rest.
 commit_list() {
-  local max=$1 line out="" shown=0 used=0
+  local max=$1 line out="" shown=0 used=0 n
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     [ "${#line}" -le 100 ] || line="${line:0:99}…"
-    [ $((used + ${#line} + 1)) -le "$max" ] || break
-    out+="$line"$'\n'; used=$((used + ${#line} + 1)); shown=$((shown + 1))
+    n=$(bytes "$line")
+    [ $((used + n + 1)) -le "$max" ] || break
+    out+="$line"$'\n'; used=$((used + n + 1)); shown=$((shown + 1))
   done <<<"$commit_lines"
   [ "$shown" -ge "$commit_count" ] || out+="... and $((commit_count - shown)) more commit(s) not shown"
   printf '%s' "${out%$'\n'}"
 }
 
-# The plugin keeps the last 4000 characters of output: keep the whole result line under 3500.
+# The plugin keeps the last 4000 UTF-16 units of output (never more than the bytes): keep the whole
+# result line under 3400 bytes. files and extra go to clip raw: clip hides credentials, then cuts.
+# The final line is measured here (as emit serializes it) and the budgets shrink BEFORE emit is called:
+# JSON escaping of backslashes and quotes can nearly double a clipped field. emit dies only as a last resort.
 fmax=1400 cmax=600 emax=400
-while :; do
-  outputs=$(jq -cn --arg tree "$tree" --arg branch "$BRANCH" --arg head "$head" \
+build() {
+  outputs=$(jq -cn --arg tree "$tree" --arg branch "$BRANCH" --arg head "$head" --arg repo "$REPO" \
     --arg files "$(clip "$fmax" "$files")" \
     --arg commits "$(or_none "$(commit_list "$cmax")")" --arg count "$commit_count" \
     --arg extra "$(or_none "$(clip "$emax" "$extra")")" \
-    '{tree: $tree, files: $files, commits: $commits, commit_count: $count, extra_files: $extra, approved_branch: $branch, approved_head: $head}')
-  line=$(emit "" "snapshot $tree on $BRANCH at $head" "$outputs")
-  [ "${#line}" -lt 3400 ] || [ "$fmax" -le 200 ] || { fmax=$((fmax / 2)); cmax=$((cmax / 2)); emax=$((emax / 2)); continue; }
+    '{tree: $tree, files: $files, commits: $commits, commit_count: $count, extra_files: $extra, approved_branch: $branch, approved_head: $head, approved_repo: $repo}')
+  summary="snapshot $tree on $BRANCH at $head"
+}
+while :; do
+  build
+  fit_line "$summary" "$outputs" || [ "$fmax" -le 1 ] || { fmax=$((fmax / 2)); cmax=$((cmax / 2)); emax=$((emax / 2)); continue; }
   break
 done
-printf '%s\n' "$line"
+emit "" "$summary" "$outputs"

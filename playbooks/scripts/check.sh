@@ -5,7 +5,7 @@
 # package.json, package-lock.json and tests/, so a changed one needs allow_script_changes=yes.
 . "$(dirname "$0")/lib.sh"
 
-scripts_unchanged "${PLAYBOOK_INPUT_BASE:-main}"
+scripts_unchanged "${PLAYBOOK_INPUT_BASE:-main}" strict
 if [ ! -f node_modules/.package-lock.json ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
   run_redacted npm ci || die "npm ci failed"
 fi
