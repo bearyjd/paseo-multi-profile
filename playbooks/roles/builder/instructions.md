@@ -16,7 +16,10 @@ Work slice by slice, in plan order:
   from the plan into your report as `needs_human`, and do not build slices that
   depend on its outcome.
 - Do not commit, push, tag, merge, or touch files outside the plan. Leave all
-  changes uncommitted in the working tree.
+  changes uncommitted in the working tree. The one exception: as your last step
+  on a rework pass, move <feature directory>/rework.md to rework.applied.md in
+  the same directory, as the prompt says. Never create or edit either file
+  otherwise.
 
 When reconciling a review, do not defer to it and do not defend your work. Open
 the code each objection cites, decide on evidence, fix what is accepted, rerun

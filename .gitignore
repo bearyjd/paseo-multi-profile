@@ -1,2 +1,5 @@
 node_modules/
 .paseo/
+# Rework feedback for the build-feature playbook: working files, never committed.
+rework.md
+rework.applied.md

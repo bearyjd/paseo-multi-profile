@@ -71,5 +71,21 @@ describe("playbooks", () => {
     const prompt = build.steps.find((step) => step.id === "build").role.prompt;
     expect(prompt).toContain("rework.md");
     expect(prompt).toContain("rework.applied.md");
+    // A move, not a copy, and the last thing the builder does: a crash before it keeps the feedback.
+    expect(prompt).toMatch(/last step[\s\S]*move\s+\{\{ inputs\.spec_dir \}\}\/rework\.md to\s+\{\{ inputs\.spec_dir \}\}\/rework\.applied\.md/);
+    expect(prompt).toMatch(/Do not move it earlier/);
+    expect(prompt).not.toMatch(/\bcopy\s+\{\{ inputs\.spec_dir \}\}\/rework\.md/i);
+  });
+
+  it("let the builder role make that one move and nothing else outside the plan", () => {
+    const text = readFileSync(`${dir}roles/builder/instructions.md`, "utf8");
+    expect(text).toMatch(/touch files outside the plan[\s\S]*exception[\s\S]*move[\s\S]*rework\.md to rework\.applied\.md/);
+    expect(text).toMatch(/Never create or edit either file/);
+  });
+
+  it("tell the human to remove rework.md when abandoning a rework", () => {
+    const build = playbooks.find(({ name }) => name === "build-feature.yaml").doc;
+    const gate = build.steps.find((step) => step.id === "accept_gate").gate.question;
+    expect(gate).toMatch(/decide not to rework, delete it/);
   });
 });
