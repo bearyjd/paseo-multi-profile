@@ -7,10 +7,11 @@ import {
   useWorkspaces,
   usePaseo,
 } from "@getpaseo/plugin/client";
+import type { WorkspaceIndicator as Indicator } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { assignProfile } from "./assign";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
   ALL_PROFILES,
   MAX_RECENT_WORKSPACES,
@@ -31,16 +32,56 @@ const detailText = { fontSize: 12, lineHeight: 16 };
 
 type Props = Pick<PluginSidebarViewProps, "theme" | "layout" | "navigation" | "active">;
 
+function ProjectInitial({ name, theme }: { name: string; theme: Props["theme"] }) {
+  const shortName = name.trim().split("/").filter(Boolean).pop() ?? "";
+  return (
+    <View style={{
+      width: 20, height: 20, borderRadius: 4,
+      alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surface2,
+    }}>
+      <Text numberOfLines={1} style={{ ...detailText, color: theme.colors.foreground }}>
+        {Array.from(shortName)[0]?.toUpperCase()}
+      </Text>
+    </View>
+  );
+}
+
+function WorkspaceIndicator({ status, theme }: {
+  status: Indicator;
+  theme: Props["theme"];
+}) {
+  const colors = theme.colors;
+  if (status === "running") return <ActivityIndicator size="small" color={colors.accent} />;
+  if (status === "needs_input" || status === "failed") {
+    return (
+      <Icon
+        name={status === "failed" ? "CircleX" : "CircleAlert"}
+        size={14}
+        color={status === "failed" ? colors.statusDanger : colors.statusWarning}
+      />
+    );
+  }
+  return (
+    <View style={{
+      width: 7, height: 7, borderRadius: 4,
+      backgroundColor: status === "attention" ? colors.statusSuccess : colors.foregroundMuted,
+      opacity: status === "done" ? 0.5 : 1,
+    }} />
+  );
+}
+
 function WorkspaceRow({
   reference,
   profiles,
   props,
   indent = 0,
+  showProject = true,
 }: {
   reference: WorkspaceRef;
   profiles: readonly Profile[];
   props: Props;
   indent?: number;
+  showProject?: boolean;
 }) {
   const { theme, navigation, active } = props;
   const workspace = useWorkspace(reference);
@@ -113,19 +154,25 @@ function WorkspaceRow({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Open workspace ${workspace.title ?? workspace.name}`}
-          style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
+          accessibilityLabel={`Open workspace ${label}, ${workspace.indicatorLabel}`}
+          style={{ flex: 1, minWidth: 0, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 6 }}
           onPress={() => navigation.openWorkspace(reference)}
           onLongPress={() => openMenu()}
           {...contextMenu}
         >
-          <Text numberOfLines={1} style={{ color: theme.colors.foreground, ...rowText }}>
-            {workspace.title ?? workspace.name}
-          </Text>
-          <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, ...detailText }}>
-            {workspace.projectDisplayName}
-            {workspace.branch ? ` · ${workspace.branch}` : ""}
-          </Text>
+          {showProject ? <ProjectInitial name={workspace.projectDisplayName} theme={theme} /> : null}
+          <View style={{ width: 20, alignItems: "center" }}>
+            <WorkspaceIndicator status={workspace.indicator} theme={theme} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={1} style={{ color: theme.colors.foreground, ...rowText }}>
+              {workspace.title ?? workspace.name}
+            </Text>
+            <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, ...detailText }}>
+              {workspace.projectDisplayName}
+              {workspace.branch ? ` · ${workspace.branch}` : ""}
+            </Text>
+          </View>
         </Pressable>
         <Pressable
           accessibilityRole="togglebutton"
@@ -248,6 +295,7 @@ function ProjectHeader({
         label={label}
         count={count}
         depth={1}
+        showProjectIcon
         hasActiveSubagents={hasActiveSubagents}
         open={open}
         onToggle={onToggle}
@@ -327,6 +375,7 @@ function TreeHeader({
   count,
   depth,
   hasActiveSubagents = false,
+  showProjectIcon = false,
   open,
   onToggle,
   onMenu,
@@ -336,6 +385,7 @@ function TreeHeader({
   count: number;
   depth: 0 | 1;
   hasActiveSubagents?: boolean;
+  showProjectIcon?: boolean;
   open: boolean;
   onToggle(): void;
   /** Right click or long press. */
@@ -364,6 +414,7 @@ function TreeHeader({
       <Text style={{ color: theme.colors.foregroundMuted, ...detailText, width: 12 }}>
         {open ? "▾" : "▸"}
       </Text>
+      {showProjectIcon ? <ProjectInitial name={label} theme={theme} /> : null}
       <Text
         numberOfLines={1}
         style={{
@@ -621,6 +672,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
                               profiles={profiles}
                               props={props}
                               indent={24}
+                              showProject={bucket === EMPTY}
                             />
                           ))
                         : null}
