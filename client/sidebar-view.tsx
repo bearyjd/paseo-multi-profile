@@ -12,6 +12,7 @@ import type { WorkspaceIndicator as Indicator } from "@getpaseo/plugin";
 import * as pluginUi from "@getpaseo/plugin/client/ui";
 import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { projectSections } from "./project-sections";
 import { assignProfile } from "./assign";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
@@ -178,10 +179,11 @@ function WorkspaceRow({
             <Text numberOfLines={1} style={{ color: theme.colors.foreground, ...rowText }}>
               {workspace.title ?? workspace.name}
             </Text>
-            <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, ...detailText }}>
-              {workspace.projectDisplayName}
-              {workspace.branch ? ` · ${workspace.branch}` : ""}
-            </Text>
+            {(showProject || workspace.branch) && (
+              <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, ...detailText }}>
+                {showProject ? [workspace.projectDisplayName, workspace.branch].filter(Boolean).join(" · ") : workspace.branch}
+              </Text>
+            )}
           </View>
         </Pressable>
         <Pressable
@@ -377,9 +379,6 @@ function Chip({
   );
 }
 
-const EMPTY = "__empty__";
-const SEP = "\u0001";
-
 function TreeHeader({
   label,
   count,
@@ -496,13 +495,10 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     [activeState],
   );
 
-  // Workspaces that already have an agent go under their project; the rest are listed
-  // separately so a workspace never disappears just because nothing is open in it.
   const agentGroups = useAgents({
     where: (agent) => !agent.background,
     groupBy: (agent) => agent.workspace.key,
   });
-  const withAgents = useMemo(() => new Set(agentGroups.map((group) => group.key)), [agentGroups]);
   const activeSubagents = useAgents({
     where: (agent) =>
       !agent.background &&
@@ -535,50 +531,21 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     () => new Set(workspacesWithReportedSubagents.map((workspace) => workspace.key)),
     [workspacesWithReportedSubagents],
   );
-  const knownProfiles = useMemo(() => new Set(profiles.map((profile) => profile.id)), [profiles]);
-
   const groups = useWorkspaces({
     where: (workspace) => !workspace.background,
     orderBy: (a, b) =>
       a.projectDisplayName.localeCompare(b.projectDisplayName) || a.name.localeCompare(b.name),
-    groupBy: (workspace) => {
-      const id = profileOf(workspace.labels);
-      const profile = id && knownProfiles.has(id) ? id : UNASSIGNED;
-      const hasAgents = withAgents.has(workspace.ref.key);
-      return {
-        key: `${profile}${SEP}${hasAgents ? workspace.project.key : EMPTY}`,
-        title: hasAgents ? workspace.projectDisplayName : "No agents yet",
-      };
-    },
+    groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
+  });
+  const assignments = useWorkspaces({
+    where: (workspace) => !workspace.background,
+    groupBy: (workspace) => profileOf(workspace.labels) ?? UNASSIGNED,
   });
   const everything = useWorkspaces();
-
-  const sections = useMemo(() => {
-    const all = [
-      ...profiles.map((profile) => ({ id: profile.id, name: profile.name })),
-      { id: UNASSIGNED, name: "Unassigned" },
-    ];
-    return all
-      .filter(
-        (section) =>
-          active === ALL_PROFILES ||
-          section.id === active ||
-          (section.id === UNASSIGNED && showUnassigned),
-      )
-      .map((section) => {
-        const own = groups.filter((group) => group.key.startsWith(`${section.id}${SEP}`));
-        // The "No agents yet" bucket goes last.
-        const ordered = [
-          ...own.filter((group) => !group.key.endsWith(`${SEP}${EMPTY}`)),
-          ...own.filter((group) => group.key.endsWith(`${SEP}${EMPTY}`)),
-        ];
-        return {
-          ...section,
-          groups: ordered,
-          count: ordered.reduce((sum, group) => sum + group.items.length, 0),
-        };
-      });
-  }, [groups, profiles, active, showUnassigned]);
+  const sections = useMemo(
+    () => projectSections(groups, assignments, profiles, active, showUnassigned),
+    [groups, assignments, profiles, active, showUnassigned],
+  );
 
   if (profileState.status !== "ready" || activeState.status !== "ready") {
     return (
@@ -646,34 +613,23 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
             />
             {open
               ? section.groups.map((group) => {
-                  const bucket = group.key.slice(group.key.indexOf(SEP) + 1);
+                  const bucket = group.key;
                   const groupKey = `g:${section.id}:${bucket}`;
                   const groupOpen = !collapsed.has(groupKey);
                   return (
                     <View key={group.key}>
-                      {bucket === EMPTY ? (
-                        <TreeHeader
-                          label={group.title ?? bucket}
-                          count={group.items.length}
-                          depth={1}
-                          open={groupOpen}
-                          onToggle={() => toggle(groupKey)}
-                          theme={theme}
-                        />
-                      ) : (
-                        <ProjectHeader
-                          first={group.items[0]}
-                          label={group.title ?? bucket}
-                          count={group.items.length}
-                          hasActiveSubagents={group.items.some((workspace) =>
-                            workspacesWithActiveSubagents.has(workspace.key) ||
-                            reportedSubagentWorkspaceKeys.has(workspace.key),
-                          )}
-                          open={groupOpen}
-                          onToggle={() => toggle(groupKey)}
-                          props={props}
-                        />
-                      )}
+                      <ProjectHeader
+                        first={group.items[0]}
+                        label={group.title ?? bucket}
+                        count={group.items.length}
+                        hasActiveSubagents={group.items.some((workspace) =>
+                          workspacesWithActiveSubagents.has(workspace.key) ||
+                          reportedSubagentWorkspaceKeys.has(workspace.key),
+                        )}
+                        open={groupOpen}
+                        onToggle={() => toggle(groupKey)}
+                        props={props}
+                      />
                       {groupOpen
                         ? group.items.map((reference) => (
                             <WorkspaceRow
@@ -682,7 +638,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
                               profiles={profiles}
                               props={props}
                               indent={24}
-                              showProject={bucket === EMPTY}
+                              showProject={false}
                             />
                           ))
                         : null}

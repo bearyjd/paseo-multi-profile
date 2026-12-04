@@ -94,10 +94,6 @@ function AssignRow({
     <View style={{ gap: 6, paddingVertical: 6 }}>
       <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 14 }}>
         {workspace.title ?? workspace.name}
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          {"  "}
-          {workspace.projectDisplayName}
-        </Text>
       </Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         {options.map((option) => {
@@ -152,9 +148,10 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
   // One group per label in use; used to avoid reusing the id of a removed profile.
   const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
-  const workspaces = useWorkspaces({
+  const projects = useWorkspaces({
     where: (workspace) => !workspace.background,
-    orderBy: "name",
+    orderBy: (a, b) => a.projectDisplayName.localeCompare(b.projectDisplayName) || a.name.localeCompare(b.name),
+    groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
   });
 
   const styles = useMemo(
@@ -327,8 +324,8 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     >
       <Text style={styles.h}>Profiles</Text>
       <Text style={styles.muted}>
-        A profile groups workspaces. Switch the sidebar view to show only one profile. Removing a
-        profile keeps its workspaces and moves them to Unassigned.
+        Assign profiles to individual workspaces. The sidebar keeps workspaces from the same project
+        together.
       </Text>
       {sidebarSettings.status === "ready" ? (
         <View style={styles.card}>
@@ -495,14 +492,21 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
       </View>
       <Text style={[styles.h, { marginTop: 8 }]}>Assign workspaces</Text>
       <Text style={styles.muted}>
-        Pick a profile for each workspace. None leaves it under Unassigned.
+        Pick a profile for each workspace. None clears its assignment.
       </Text>
       <View style={styles.card}>
-        {workspaces.length === 0 ? (
+        {projects.length === 0 ? (
           <Text style={styles.muted}>No workspaces yet.</Text>
         ) : (
-          workspaces.map((reference) => (
-            <AssignRow key={reference.key} reference={reference} profiles={profiles} theme={theme} />
+          projects.map((project) => (
+            <View key={project.key}>
+              <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600" }}>
+                {project.title}
+              </Text>
+              {project.items.map((reference) => (
+                <AssignRow key={reference.key} reference={reference} profiles={profiles} theme={theme} />
+              ))}
+            </View>
           ))
         )}
       </View>
