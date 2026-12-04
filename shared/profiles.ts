@@ -8,6 +8,9 @@ export const PROFILE_METADATA_KEY = "multi-profile.id";
 /** Sentinel for the "show everything" and "no profile" views. */
 export const ALL_PROFILES = "__all__";
 export const UNASSIGNED = "__unassigned__";
+export const RECENT_WORKSPACES = "__recent__";
+export const PINNED_WORKSPACES = "__pinned__";
+export const MAX_RECENT_WORKSPACES = 100;
 
 export const ProfileSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]*$/),
@@ -42,8 +45,18 @@ export const activeSettings = defineSettings({
   schema: z.object({
     active: z.string().default(ALL_PROFILES),
     showUnassigned: z.boolean().default(true),
+    recentLimit: z.number().int().min(1).max(MAX_RECENT_WORKSPACES).default(5),
     /** Collapsed tree nodes, e.g. `p:work` or `g:work:<projectKey>`. */
     collapsed: z.array(z.string()).default([]),
+  }),
+});
+
+export const workspaceHistorySettings = defineSettings({
+  id: "workspace-history",
+  scope: "device",
+  version: 1,
+  schema: z.object({
+    openedAt: z.record(z.string(), z.number()).default({}),
   }),
 });
 
@@ -98,7 +111,7 @@ export function profileIdsInUse(labelSets: Iterable<readonly string[]>): Set<str
 
 /** The device's chosen view, falling back to everything when its profile has been removed. */
 export function resolveActive(active: string, profiles: readonly { id: string }[]): string {
-  if (active === ALL_PROFILES || active === UNASSIGNED) return active;
+  if ([ALL_PROFILES, UNASSIGNED, RECENT_WORKSPACES, PINNED_WORKSPACES].includes(active)) return active;
   return profiles.some((profile) => profile.id === active) ? active : ALL_PROFILES;
 }
 
