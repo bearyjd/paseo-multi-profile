@@ -10,7 +10,8 @@ on:
 
 # The same group as dev-release.yml, so the two never publish at once.
 concurrency:
-  group: dev-release
+  # A run on any other branch gets a group of its own, so a refused manual run cannot displace a queued sync.
+  group: ${{ github.ref == 'refs/heads/main' && 'dev-release' || format('dev-sync-refused-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -40,7 +41,7 @@ jobs:
         id: ff
         run: |
           set -euo pipefail
-          git fetch origin main
+          git fetch origin +refs/heads/main:refs/remotes/origin/main
           # The main tip now, not GITHUB_SHA, so whichever queued run survives syncs the latest main.
           T=$(git rev-parse refs/remotes/origin/main)
           out=$(git ls-remote --heads origin refs/heads/dev) || { echo "::error::lookup failed"; exit 1; }
@@ -94,8 +95,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The published commit's own scripts do the publishing. (This workflow file, and the CI steps it
+      # calls, are the ones of the commit that started the run.)
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.sync.outputs.target }}
           fetch-depth: 0
 
       - name: Publish dev-latest

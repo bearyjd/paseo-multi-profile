@@ -10,7 +10,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: dev-release
+  # A run on any other branch gets a group of its own, so a refused manual run cannot displace a queued one.
+  group: ${{ github.ref == 'refs/heads/dev' && 'dev-release' || format('dev-release-refused-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:

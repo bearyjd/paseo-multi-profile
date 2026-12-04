@@ -72,19 +72,23 @@ function tools(io) {
     if (!repo) throw new Failure(`cannot parse origin URL ${redact(url)}`);
     const slug = `${repo.owner}/${repo.repo}`;
     if (forPush) {
-      // `git push` uses remote.origin.pushurl, which can differ from the URL everything else reads.
-      const pushUrl = git(["remote", "get-url", "--push", "origin"]);
-      const target = parseRepo(pushUrl);
+      // `git push` uses remote.origin.pushurl, which can differ from the URL everything else reads,
+      // and it writes to every push URL, so all of them must name this repository.
       const same = (a, b) => a.toLowerCase() === b.toLowerCase();
-      if (!target || !same(target.owner, repo.owner) || !same(target.repo, repo.repo)) {
-        throw new Failure(`origin pushes to ${redact(pushUrl)}, not to ${slug}`);
+      for (const pushUrl of git(["remote", "get-url", "--push", "--all", "origin"]).split("\n")) {
+        const target = parseRepo(pushUrl);
+        if (target && same(target.owner, repo.owner) && same(target.repo, repo.repo)) continue;
+        // The URL itself is not printed: it can carry credentials of any shape.
+        const where = target ? `${target.owner}/${target.repo}` : "a destination that is not a GitHub repository";
+        throw new Failure(`origin pushes to ${where}, not to ${slug}`);
       }
     }
     return { ...repo, slug, url: `https://github.com/${slug}` };
   };
 
   const fetchMain = () => {
-    const result = run("git", ["fetch", "origin", "main"]);
+    // Into the tracking ref itself, which a single-branch clone would not update, so MAIN_REF is current.
+    const result = run("git", ["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
     if (!ok(result)) throw new Failure(`fetch failed: ${describe(result)}`);
   };
 

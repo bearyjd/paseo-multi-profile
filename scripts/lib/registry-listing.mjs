@@ -20,7 +20,12 @@ export function listingMedia(manifest, { owner, repo, sha }) {
     if (typeof entry !== "string" || !SCREENSHOT.test(entry)) {
       throw new ListingError(`media[${i}] is not an assets/screenshots/*.png path`);
     }
-    const path = entry.split("/").map(encodeURIComponent).join("/");
+    let path;
+    try {
+      path = entry.split("/").map(encodeURIComponent).join("/");
+    } catch {
+      throw new ListingError(`media[${i}] is not a valid file name`);
+    }
     return `https://raw.githubusercontent.com/${owner}/${repo}/${sha}/${path}`;
   });
 }

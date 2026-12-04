@@ -21,7 +21,7 @@ export function redact(text) {
 
 export function parseRepo(url) {
   const match =
-    /^(?:https:\/\/(?:[^/@\s]*@)?github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(
+    /^(?:https:\/\/(?:[^/@\s]*@)?github\.com\/|ssh:\/\/(?:[^/@\s]+@)?github\.com(?::\d+)?\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(
       url.trim(),
     );
   return match ? { owner: match[1], repo: match[2] } : null;

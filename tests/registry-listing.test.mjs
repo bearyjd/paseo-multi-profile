@@ -60,6 +60,14 @@ describe("listingMedia encoding", () => {
   });
 });
 
+describe("listingMedia bad names", () => {
+  it("reports a file name that cannot be encoded instead of throwing", () => {
+    expect(() => listingMedia({ media: ["assets/screenshots/\ud800.png"] }, WHERE)).toThrow(
+      new ListingError("media[0] is not a valid file name"),
+    );
+  });
+});
+
 describe("checkMediaResponse", () => {
   const url = "https://example.test/x.png";
 

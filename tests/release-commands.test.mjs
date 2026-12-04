@@ -82,7 +82,7 @@ function fakeIo({ script = [], files = {}, lockError, interruptAt, http } = {}) 
   };
   const defaults = [
     ["git remote get-url origin", () => success("https://github.com/o/r.git\n")],
-    ["git remote get-url --push origin", () => success("https://github.com/o/r.git\n")],
+    ["git remote get-url --push --all origin", () => success("https://github.com/o/r.git\n")],
     ["git status --porcelain", () => success()],
     ["git branch --show-current", () => success(`${state.branch}\n`)],
     ["git fetch", () => success()],
@@ -246,10 +246,10 @@ describe("prepare", () => {
     expect(result.log.map((line) => line.replace(/ --body [\s\S]*/, ""))).toEqual([
       "lock",
       "git remote get-url origin",
-      "git remote get-url --push origin",
+      "git remote get-url --push --all origin",
       "git status --porcelain",
       "git branch --show-current",
-      "git fetch origin main",
+      "git fetch origin +refs/heads/main:refs/remotes/origin/main",
       "git rev-parse HEAD",
       "git rev-parse refs/remotes/origin/main",
       `git rev-parse -q --verify ${REF}`,
@@ -454,8 +454,8 @@ describe("tag", () => {
     expect(result.log.map((line) => line.replace(/ -L 100 [\s\S]*/, ""))).toEqual([
       "lock",
       "git remote get-url origin",
-      "git remote get-url --push origin",
-      "git fetch origin main",
+      "git remote get-url --push --all origin",
+      "git fetch origin +refs/heads/main:refs/remotes/origin/main",
       "gh pr list --repo o/r --head release/v0.3.0 --base main --state merged",
       `git merge-base --is-ancestor ${TARGET} refs/remotes/origin/main`,
       `git show ${TARGET}:package.json`,
@@ -471,7 +471,7 @@ describe("tag", () => {
 
   it("fetches main without --tags", async () => {
     const { calls } = await release(TAG);
-    expect(calls.find((c) => c.args[0] === "fetch").args).toEqual(["fetch", "origin", "main"]);
+    expect(calls.find((c) => c.args[0] === "fetch").args).toEqual(["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
   });
 
   it("uses --commit without asking gh", async () => {
@@ -623,7 +623,7 @@ describe("node io", () => {
 
   it("maps child results", () => {
     const run = createRunner(tmpdir());
-    expect(run("node", ["-e", "process.stdout.write('hi')"])).toMatchObject({ code: 0, stdout: "hi" });
+    expect(run("node", ["-e", "require('node:fs').writeSync(1, 'hi')"])).toMatchObject({ code: 0, stdout: "hi" });
     expect(run("node", ["-e", "console.error('no'); process.exit(3)"])).toMatchObject({
       code: 3,
       stderr: "no\n",
@@ -652,7 +652,7 @@ describe("registry", () => {
     expect(result.stderr).toContain("getpaseo/plugins");
     expect(result.log).toEqual([
       "git remote get-url origin",
-      "git fetch origin main",
+      "git fetch origin +refs/heads/main:refs/remotes/origin/main",
       `git rev-parse --verify ${COMMIT}^{commit}`,
       `git merge-base --is-ancestor ${COMMIT} refs/remotes/origin/main`,
       `git show ${COMMIT}:paseo-plugin.json`,
@@ -815,5 +815,50 @@ describe("review fixes", () => {
     const result = await release(["registry", unknown], { script });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(`unknown commit ${unknown}`);
+  });
+});
+
+describe("second review fixes", () => {
+  const PUSH_URLS = "git remote get-url --push --all";
+  const urls = (...list) => success(`${list.join("\n")}\n`);
+
+  it("checks every push URL, not only the first", async () => {
+    for (const argv of [PREPARE, TAG]) {
+      const second = urls("https://github.com/o/r.git", "https://github.com/evil/fork.git");
+      const result = await release(argv, { script: [[PUSH_URLS, second]] });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("origin pushes to evil/fork");
+      expect(result.mutations()).toEqual([]);
+    }
+  });
+
+  it("accepts several push URLs that all name this repository", async () => {
+    const same = urls("https://github.com/o/r.git", "git@github.com:O/R.git", "ssh://git@github.com/o/r.git");
+    expect((await release(PREPARE, { script: [[PUSH_URLS, same]] })).code).toBe(0);
+  });
+
+  it.each(["ssh://git@github.com/o/r.git", "ssh://github.com:22/o/r", "ssh://git@github.com/o/r"])(
+    "accepts the ssh push URL %s",
+    async (url) => {
+      expect((await release(PREPARE, { script: [[PUSH_URLS, urls(url)]] })).code).toBe(0);
+    },
+  );
+
+  it.each([
+    "https://mirror.example/o/r?access_token=example-secret",
+    "https://mirror.example/o/r#frag-secret",
+    "https://user:pw-secret@mirror.example/o/r",
+  ])("never prints a rejected push URL: %s", async (url) => {
+    const result = await release(PREPARE, { script: [[PUSH_URLS, urls(url)]] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("origin pushes to a destination that is not a GitHub repository");
+    expect(result.stderr).not.toMatch(/secret|mirror\.example/);
+  });
+
+  it("fetches main into its tracking ref before any ancestry check", async () => {
+    for (const result of [await release(PREPARE), await release(TAG), await release(["registry", COMMIT])]) {
+      const fetch = result.calls.find((c) => c.args[0] === "fetch");
+      expect(fetch.args).toEqual(["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+    }
   });
 });

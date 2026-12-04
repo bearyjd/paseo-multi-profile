@@ -257,3 +257,54 @@ describe("version limits", () => {
     expect(() => nextVersion("0.0.9007199254740992", "patch")).toThrow(code("BAD_VERSION"));
   });
 });
+
+describe("second review fixes: fences and versions", () => {
+  const REAL = [
+    "## [Unreleased]",
+    "",
+    "- fresh",
+    "",
+    "## [1.0.0] - 2026-01-01",
+    "",
+    "- shipped",
+    "",
+    "```md",
+    "## [1.0.9] - 2026-01-02",
+    "[Unreleased]: https://example.test/compare/v1.0.9...HEAD",
+    "```",
+    "",
+    "[Unreleased]: https://github.com/o/r/compare/v1.0.0...HEAD",
+    "[1.0.0]: https://github.com/o/r/releases/tag/v1.0.0",
+    "",
+  ].join("\n");
+
+  it("rewrites the real footer, not an example inside a fence", () => {
+    const rolled = rollUnreleased(REAL, "1.1.0", "2026-03-03", "https://github.com/o/r");
+    expect(rolled).toContain("```md\n## [1.0.9] - 2026-01-02\n[Unreleased]: https://example.test/compare/v1.0.9...HEAD\n```");
+    expect(rolled).toContain("[Unreleased]: https://github.com/o/r/compare/v1.1.0...HEAD");
+    expect(rolled).toContain("[1.1.0]: https://github.com/o/r/compare/v1.0.0...v1.1.0");
+    expect(rolled).not.toContain("v1.0.9...v1.1.0");
+    expect(lint(rolled)).toEqual([]);
+  });
+
+  it("does not let a non-breaking space close a fence", () => {
+    const text = REAL.replace("```md", "```md").replace("\n```\n\n[Unreleased]: https://github.com", "\n```\u00a0\n## [2.0.0] - 2026-04-04\n```\n\n[Unreleased]: https://github.com");
+    expect(findSection(text, "1.0.0").body).toContain("## [2.0.0]");
+    expect(() => findSection(text, "2.0.0")).toThrow(code("NO_SECTION"));
+  });
+
+  it("does not take a line of inline code for a fence", () => {
+    const text = `${SKELETON}\n\`\`\`code\`\`\`\n`;
+    expect(lint(text)).toEqual([]);
+    expect(findSection(`${text}\n## [3.0.0] - 2026-05-05\n\n- real\n`, "3.0.0").body).toBe("- real");
+  });
+
+  it.each(["patch", "minor", "major"])("refuses a %s bump whose result cannot be counted exactly", (bump) => {
+    const edge = { patch: "0.0.9007199254740991", minor: "0.9007199254740991.0", major: "9007199254740991.0.0" }[bump];
+    expect(() => nextVersion(edge, bump)).toThrow(code("BAD_VERSION"));
+  });
+
+  it("still bumps right up to the limit", () => {
+    expect(nextVersion("0.0.9007199254740990", "patch")).toBe("0.0.9007199254740991");
+  });
+});
