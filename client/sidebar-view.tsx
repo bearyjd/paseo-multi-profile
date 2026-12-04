@@ -25,6 +25,10 @@ import {
   type Profile,
 } from "../shared/profiles";
 
+// SDK 0.17 exposes theme colors only. Match Paseo's base row and small metadata text.
+const rowText = { fontSize: 14, lineHeight: 20 };
+const detailText = { fontSize: 12, lineHeight: 16 };
+
 type Props = Pick<PluginSidebarViewProps, "theme" | "layout" | "navigation" | "active">;
 
 function WorkspaceRow({
@@ -115,10 +119,10 @@ function WorkspaceRow({
           onLongPress={() => openMenu()}
           {...contextMenu}
         >
-          <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 16 }}>
+          <Text numberOfLines={1} style={{ color: theme.colors.foreground, ...rowText }}>
             {workspace.title ?? workspace.name}
           </Text>
-          <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+          <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, ...detailText }}>
             {workspace.projectDisplayName}
             {workspace.branch ? ` · ${workspace.branch}` : ""}
           </Text>
@@ -157,7 +161,7 @@ function WorkspaceRow({
           <Text
             numberOfLines={1}
             style={{
-              fontSize: 11,
+              ...detailText,
               color: current ? theme.colors.foregroundMuted : theme.colors.accent,
             }}
           >
@@ -175,7 +179,7 @@ function WorkspaceRow({
               onPress={() => void assign(profile.id)}
               style={{ paddingVertical: 4, paddingHorizontal: 12 }}
             >
-              <Text style={{ color: theme.colors.accent, fontSize: 12 }}>
+              <Text style={{ color: theme.colors.accent, ...detailText }}>
                 Move to {profile.name}
                 {profile.id === current ? " (current)" : ""}
               </Text>
@@ -188,7 +192,7 @@ function WorkspaceRow({
               onPress={() => void assign(null)}
               style={{ paddingVertical: 4, paddingHorizontal: 12 }}
             >
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, ...detailText }}>
                 Remove from profile
               </Text>
             </Pressable>
@@ -199,14 +203,14 @@ function WorkspaceRow({
             onPress={() => void archive()}
             style={{ paddingVertical: 4, paddingHorizontal: 12 }}
           >
-            <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+            <Text style={{ color: theme.colors.statusDanger, ...detailText }}>
               {confirmArchive ? "Tap again to archive this workspace" : "Archive workspace"}
             </Text>
           </Pressable>
         </View>
       ) : null}
       {error ? (
-        <Text style={{ color: theme.colors.statusDanger, fontSize: 11, paddingHorizontal: 12 }}>
+        <Text style={{ color: theme.colors.statusDanger, ...detailText, paddingHorizontal: 12 }}>
           {error}
         </Text>
       ) : null}
@@ -261,7 +265,7 @@ function ProjectHeader({
             }}
             style={{ paddingVertical: 4, paddingHorizontal: 12 }}
           >
-            <Text style={{ color: theme.colors.accent, fontSize: 12 }}>
+            <Text style={{ color: theme.colors.accent, ...detailText }}>
               New workspace in {label}
             </Text>
           </Pressable>
@@ -271,7 +275,7 @@ function ProjectHeader({
             onPress={() => setMenu(false)}
             style={{ paddingVertical: 4, paddingHorizontal: 12 }}
           >
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Close</Text>
+            <Text style={{ color: theme.colors.foregroundMuted, ...detailText }}>Close</Text>
           </Pressable>
         </View>
       ) : null}
@@ -305,7 +309,7 @@ function Chip({
     >
       <Text
         style={{
-          fontSize: 12,
+          ...rowText,
           color: selected ? theme.colors.accentForeground : theme.colors.foreground,
         }}
       >
@@ -357,7 +361,7 @@ function TreeHeader({
         gap: 6,
       }}
     >
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, width: 12 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, ...detailText, width: 12 }}>
         {open ? "▾" : "▸"}
       </Text>
       <Text
@@ -366,16 +370,15 @@ function TreeHeader({
           flex: 1,
           color:
             depth === 0 || hasActiveSubagents ? theme.colors.foreground : theme.colors.foregroundMuted,
-          fontSize: depth === 0 ? 12 : 11,
-          fontWeight: depth === 0 ? "600" : "400",
+          ...rowText,
         }}
       >
         {label}
       </Text>
       {hasActiveSubagents ? (
-        <Text style={{ color: theme.colors.statusSuccess, fontSize: 10 }}>● Active</Text>
+        <Text style={{ color: theme.colors.statusSuccess, ...detailText }}>● Active</Text>
       ) : null}
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{count}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, ...detailText }}>{count}</Text>
     </Pressable>
   );
 }
@@ -518,7 +521,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
 
   if (profileState.status !== "ready" || activeState.status !== "ready") {
     return (
-      <Text style={{ color: theme.colors.foregroundMuted, padding: 12, fontSize: 12 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, padding: 12, ...detailText }}>
         {profileState.status === "loading" || activeState.status === "loading"
           ? "Loading profiles…"
           : "Profile settings could not be read."}
@@ -563,7 +566,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
         <WorkspaceRow key={reference.key} reference={reference} profiles={profiles} props={props} />
       ))}
       {workspaceList?.length === 0 ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, padding: 12 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, ...detailText, padding: 12 }}>
           {active === RECENT_WORKSPACES ? "No recent workspaces yet." : "No pinned workspaces yet."}
         </Text>
       ) : null}
@@ -628,7 +631,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           </View>
         );
       })}
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, padding: 12 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, ...detailText, padding: 12 }}>
         {shown} workspace{shown === 1 ? "" : "s"} shown
         {hidden > 0 ? `, ${hidden} background workspace${hidden === 1 ? "" : "s"} hidden` : ""}
       </Text>
