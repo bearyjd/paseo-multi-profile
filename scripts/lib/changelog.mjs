@@ -215,7 +215,7 @@ export function rollUnreleased(text, version, date, repoUrl) {
     ? `[${version}]: ${repoUrl}/compare/v${previous}...v${version}`
     : `[${version}]: ${repoUrl}/releases/tag/v${version}`;
   const fencedOut = fenceMask(out);
-  const at = out.findIndex((line, i) => !fencedOut[i] && /^\[Unreleased\]:/.test(line));
+  const at = out.findIndex((line, i) => !fencedOut[i] && /^\[Unreleased\]:/i.test(line));
   if (at >= 0) {
     out.splice(at, 1, unreleasedLink, versionLink);
   } else {
@@ -235,8 +235,9 @@ export function nextVersion(current, arg) {
     throw new ChangelogError("BAD_VERSION", `bad version "${current}"`);
   }
   const [major, minor, patch] = current.split(".").map(Number);
-  const bumped = { patch: `${major}.${minor}.${patch + 1}`, minor: `${major}.${minor + 1}.0`, major: `${major + 1}.0.0` }[arg];
-  if (bumped !== undefined) {
+  const bumps = { patch: `${major}.${minor}.${patch + 1}`, minor: `${major}.${minor + 1}.0`, major: `${major + 1}.0.0` };
+  if (Object.hasOwn(bumps, arg)) {
+    const bumped = bumps[arg];
     // A component at the limit of exact counting has no valid successor.
     if (!isVersion(bumped)) throw new ChangelogError("BAD_VERSION", `${current} cannot be bumped by ${arg}: the result is too large`);
     return bumped;

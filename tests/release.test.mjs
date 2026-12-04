@@ -308,3 +308,18 @@ describe("second review fixes: fences and versions", () => {
     expect(nextVersion("0.0.9007199254740990", "patch")).toBe("0.0.9007199254740991");
   });
 });
+
+describe("third review fixes: changelog", () => {
+  it("rolls a footer whose label is written in lower case", () => {
+    const text = SKELETON.replace("[Unreleased]:", "[unreleased]:").replace("## [Unreleased]\n", "## [Unreleased]\n\n- fresh\n");
+    const rolled = rollUnreleased(text, "0.3.0", "2026-12-01", REPO);
+    expect(lint(rolled)).toEqual([]);
+    expect(rolled).toContain(`[Unreleased]: ${REPO}/compare/v0.3.0...HEAD`);
+    expect(rolled.match(/\[unreleased\]:/gi)).toHaveLength(1);
+  });
+
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])("reports %s as a bad bump", (arg) => {
+    expect(() => nextVersion("0.0.9007199254740991", arg)).toThrow(code("BAD_BUMP"));
+    expect(() => nextVersion("1.2.3", arg)).toThrow(code("BAD_BUMP"));
+  });
+});

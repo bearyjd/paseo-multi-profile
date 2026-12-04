@@ -351,7 +351,7 @@ describe("prepare", () => {
     const url = "https://x:ghp_FAKESECRET1234567890abcd@gitlab.com/o/r";
     const result = await release(PREPARE, { script: [["git remote get-url", success(url)]] });
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("[redacted]");
+    expect(result.stderr).toContain("cannot parse origin URL");
     expect(result.stderr).not.toContain("FAKESECRET");
   });
 
@@ -624,7 +624,7 @@ describe("node io", () => {
   it("maps child results", () => {
     const run = createRunner(tmpdir());
     expect(run("node", ["-e", "require('node:fs').writeSync(1, 'hi')"])).toMatchObject({ code: 0, stdout: "hi" });
-    expect(run("node", ["-e", "console.error('no'); process.exit(3)"])).toMatchObject({
+    expect(run("node", ["-e", "require('node:fs').writeSync(2, 'no\\n'); process.exit(3)"])).toMatchObject({
       code: 3,
       stderr: "no\n",
       timedOut: false,
@@ -859,6 +859,56 @@ describe("second review fixes", () => {
     for (const result of [await release(PREPARE), await release(TAG), await release(["registry", COMMIT])]) {
       const fetch = result.calls.find((c) => c.args[0] === "fetch");
       expect(fetch.args).toEqual(["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+    }
+  });
+});
+
+describe("third review fixes", () => {
+  const PUSH_URLS = "git remote get-url --push --all";
+  const urls = (...list) => success(`${list.join("\n")}\n`);
+
+  it.each([
+    "https://github.com/o/r.git/",
+    "https://github.com:443/o/r",
+    "https://GitHub.com/O/R",
+    "ssh://git@GitHub.com/O/R",
+    "ssh://git@github.com:22/O/R",
+  ])("accepts %s as a spelling of the repository", (url) => {
+    expect(parseRepo(url)).toEqual({ owner: expect.stringMatching(/^o$/i), repo: expect.stringMatching(/^r$/i) });
+  });
+
+  it.each([
+    "https://example.invalid?x=@github.com/o/r",
+    "https://example.invalid#@github.com/o/r",
+    "https://user@evil.example@github.com/o/r",
+    "https://github.com.evil.example/o/r",
+    "https://github.com/o/r?access_token=x",
+    "https://github.com/o/r#frag",
+    "https://github.com:8443/o/r",
+    "ssh://git@github.com.evil.example/o/r",
+  ])("rejects %s", (url) => {
+    expect(parseRepo(url)).toBeNull();
+  });
+
+  it("refuses a second push URL on another host that only mentions github.com in a query", async () => {
+    const second = urls("https://github.com/o/r.git", "https://example.invalid?x=@github.com/o/r");
+    const result = await release(PREPARE, { script: [[PUSH_URLS, second]] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("origin pushes to a destination that is not a GitHub repository");
+    expect(result.mutations()).toEqual([]);
+  });
+
+  it("accepts other spellings of the same repository among several push URLs", async () => {
+    const spellings = urls("https://github.com/o/r.git", "https://github.com/o/r.git/", "https://github.com:443/o/r", "ssh://git@GitHub.com/O/R");
+    expect((await release(PREPARE, { script: [[PUSH_URLS, spellings]] })).code).toBe(0);
+  });
+
+  it("never prints an origin URL that cannot be parsed", async () => {
+    for (const url of ["https://github.com/o/r?access_token=fixture-secret", "https://x:fixture-secret@example.invalid/o/r", "/srv/fixture-secret/r.git"]) {
+      const result = await release(PREPARE, { script: [["git remote get-url origin", success(url)]] });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("cannot parse origin URL");
+      expect(result.stderr).not.toContain("fixture-secret");
     }
   });
 });

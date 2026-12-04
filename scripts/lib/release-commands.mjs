@@ -69,7 +69,8 @@ function tools(io) {
   const repository = ({ forPush = false } = {}) => {
     const url = git(["remote", "get-url", "origin"]);
     const repo = parseRepo(url);
-    if (!repo) throw new Failure(`cannot parse origin URL ${redact(url)}`);
+    // The URL is not printed: it can carry a credential in any part of it.
+    if (!repo) throw new Failure("cannot parse origin URL (not an https or ssh URL of a GitHub repository)");
     const slug = `${repo.owner}/${repo.repo}`;
     if (forPush) {
       // `git push` uses remote.origin.pushurl, which can differ from the URL everything else reads,
