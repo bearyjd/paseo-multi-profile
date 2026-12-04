@@ -7,16 +7,21 @@ import {
   useWorkspaces,
   usePaseo,
 } from "@getpaseo/plugin/client";
-import { useMemo, useState } from "react";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { assignProfile } from "./assign";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   ALL_PROFILES,
+  MAX_RECENT_WORKSPACES,
+  PINNED_WORKSPACES,
+  RECENT_WORKSPACES,
   UNASSIGNED,
   activeSettings,
   resolveActive,
   profileOf,
   profilesSettings,
+  workspaceHistorySettings,
   type Profile,
 } from "../shared/profiles";
 
@@ -39,6 +44,7 @@ function WorkspaceRow({
   const [open, setOpen] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
   if (!workspace) return null;
   const current = profileOf(workspace.labels);
   const labels = workspace.labels;
@@ -76,6 +82,19 @@ function WorkspaceRow({
     }
   }
 
+  async function togglePin() {
+    if (!workspace || pinning) return;
+    setError(null);
+    setPinning(true);
+    try {
+      await paseo.workspaces.ref(reference).setPinned(workspace.pinnedAt === null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setPinning(false);
+    }
+  }
+
   return (
     <View>
       <View
@@ -103,6 +122,20 @@ function WorkspaceRow({
             {workspace.projectDisplayName}
             {workspace.branch ? ` · ${workspace.branch}` : ""}
           </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="togglebutton"
+          accessibilityLabel={`${workspace.pinnedAt ? "Unpin" : "Pin"} workspace ${label}`}
+          accessibilityState={{ checked: workspace.pinnedAt !== null, disabled: pinning }}
+          disabled={pinning}
+          onPress={() => void togglePin()}
+          style={{ alignItems: "center", justifyContent: "center", minWidth: 32, minHeight: 32 }}
+        >
+          <Icon
+            name="Pin"
+            size={15}
+            color={workspace.pinnedAt ? theme.colors.accent : theme.colors.foregroundMuted}
+          />
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -170,12 +203,12 @@ function WorkspaceRow({
               {confirmArchive ? "Tap again to archive this workspace" : "Archive workspace"}
             </Text>
           </Pressable>
-          {error ? (
-            <Text style={{ color: theme.colors.statusDanger, fontSize: 11, paddingHorizontal: 12 }}>
-              {error}
-            </Text>
-          ) : null}
         </View>
+      ) : null}
+      {error ? (
+        <Text style={{ color: theme.colors.statusDanger, fontSize: 11, paddingHorizontal: 12 }}>
+          {error}
+        </Text>
       ) : null}
     </View>
   );
@@ -185,6 +218,7 @@ function ProjectHeader({
   first,
   label,
   count,
+  hasActiveSubagents,
   open,
   onToggle,
   props,
@@ -192,6 +226,7 @@ function ProjectHeader({
   first: WorkspaceRef;
   label: string;
   count: number;
+  hasActiveSubagents: boolean;
   open: boolean;
   onToggle(): void;
   props: Props;
@@ -209,6 +244,7 @@ function ProjectHeader({
         label={label}
         count={count}
         depth={1}
+        hasActiveSubagents={hasActiveSubagents}
         open={open}
         onToggle={onToggle}
         theme={theme}
@@ -286,6 +322,7 @@ function TreeHeader({
   label,
   count,
   depth,
+  hasActiveSubagents = false,
   open,
   onToggle,
   onMenu,
@@ -294,6 +331,7 @@ function TreeHeader({
   label: string;
   count: number;
   depth: 0 | 1;
+  hasActiveSubagents?: boolean;
   open: boolean;
   onToggle(): void;
   /** Right click or long press. */
@@ -306,6 +344,7 @@ function TreeHeader({
       accessibilityRole="button"
       accessibilityState={{ expanded: open }}
       accessibilityLabel={`${open ? "Collapse" : "Expand"} ${label}`}
+      accessibilityHint={hasActiveSubagents ? "Active subagents" : undefined}
       onPress={onToggle}
       onLongPress={onMenu ? () => onMenu() : undefined}
       {...contextMenu}
@@ -325,13 +364,17 @@ function TreeHeader({
         numberOfLines={1}
         style={{
           flex: 1,
-          color: depth === 0 ? theme.colors.foreground : theme.colors.foregroundMuted,
+          color:
+            depth === 0 || hasActiveSubagents ? theme.colors.foreground : theme.colors.foregroundMuted,
           fontSize: depth === 0 ? 12 : 11,
           fontWeight: depth === 0 ? "600" : "400",
         }}
       >
         {label}
       </Text>
+      {hasActiveSubagents ? (
+        <Text style={{ color: theme.colors.statusSuccess, fontSize: 10 }}>● Active</Text>
+      ) : null}
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{count}</Text>
     </Pressable>
   );
@@ -341,6 +384,39 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const { theme } = props;
   const profileState = useSettings(profilesSettings);
   const activeState = useSettings(activeSettings);
+  const history = useSettings(workspaceHistorySettings);
+  const lastRecorded = useRef<string | null>(null);
+  const selectedKey = props.active.workspace?.key ?? null;
+  useEffect(() => {
+    if (!selectedKey) {
+      lastRecorded.current = null;
+      return;
+    }
+    if (history.status !== "ready" || history.saving || lastRecorded.current === selectedKey) return;
+    lastRecorded.current = selectedKey;
+    const previous = Object.entries(history.values.openedAt)
+      .filter(([key]) => key !== selectedKey)
+      .sort(([, a], [, b]) => b - a)
+      .slice(0, MAX_RECENT_WORKSPACES - 1);
+    void history.save(
+      { openedAt: { ...Object.fromEntries(previous), [selectedKey]: Date.now() } },
+      history.revision,
+    );
+  }, [history, selectedKey]);
+  const openedAt = history.status === "ready" ? history.values.openedAt : undefined;
+  const recent = useWorkspaces({
+    where: (workspace) =>
+      !workspace.background && (!!workspace.lastPromptAt || !!openedAt?.[workspace.ref.key]),
+    orderBy: (a, b) => {
+      const time = (workspace: typeof a) =>
+        Math.max(openedAt?.[workspace.ref.key] ?? 0, Date.parse(workspace.lastPromptAt ?? "") || 0);
+      return time(b) - time(a) || a.ref.key.localeCompare(b.ref.key);
+    },
+  });
+  const pinned = useWorkspaces({
+    where: (workspace) => !workspace.background && workspace.pinnedAt !== null,
+    orderBy: ["pinnedAt", "desc"],
+  });
   const profiles = useMemo(
     () => (profileState.status === "ready" ? profileState.values.profiles : []),
     [profileState],
@@ -363,6 +439,38 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     groupBy: (agent) => agent.workspace.key,
   });
   const withAgents = useMemo(() => new Set(agentGroups.map((group) => group.key)), [agentGroups]);
+  const activeSubagents = useAgents({
+    where: (agent) =>
+      !agent.background &&
+      agent.parentAgent !== null &&
+      (agent.status === "running" || agent.status === "initializing"),
+    groupBy: (agent) => [
+      `workspace:${agent.workspace.key}`,
+      ...(agent.parentAgent ? [`parent:${agent.parentAgent.key}`] : []),
+    ],
+  });
+  const workspacesWithActiveSubagents = useMemo(() => {
+    const activityKeys = new Set(activeSubagents.map((group) => group.key));
+    return new Set(
+      agentGroups
+        .filter(
+          (group) =>
+            activityKeys.has(`workspace:${group.key}`) ||
+            group.items.some((agent) => activityKeys.has(`parent:${agent.key}`)),
+        )
+        .map((group) => group.key),
+    );
+  }, [activeSubagents, agentGroups]);
+  const workspacesWithReportedSubagents = useWorkspaces({
+    where: (workspace) =>
+      "activeProviderSubagentCount" in workspace &&
+      typeof workspace.activeProviderSubagentCount === "number" &&
+      workspace.activeProviderSubagentCount > 0,
+  });
+  const reportedSubagentWorkspaceKeys = useMemo(
+    () => new Set(workspacesWithReportedSubagents.map((workspace) => workspace.key)),
+    [workspacesWithReportedSubagents],
+  );
   const knownProfiles = useMemo(() => new Set(profiles.map((profile) => profile.id)), [profiles]);
 
   const groups = useWorkspaces({
@@ -426,13 +534,21 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     void activeState.save({ ...activeState.values, collapsed: [...next] }, activeState.revision);
   };
 
-  const shown = sections.reduce((sum, section) => sum + section.count, 0);
+  const workspaceList =
+    active === RECENT_WORKSPACES
+      ? recent.slice(0, activeState.values.recentLimit)
+      : active === PINNED_WORKSPACES
+        ? pinned
+        : null;
+  const shown = workspaceList?.length ?? sections.reduce((sum, section) => sum + section.count, 0);
   const hidden = Math.max(0, everything.length - groups.reduce((sum, group) => sum + group.items.length, 0));
 
   return (
     <ScrollView>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 12 }}>
         <Chip label="All" selected={active === ALL_PROFILES} onPress={() => choose(ALL_PROFILES)} theme={theme} />
+        <Chip label="Recent" selected={active === RECENT_WORKSPACES} onPress={() => choose(RECENT_WORKSPACES)} theme={theme} />
+        <Chip label="Pinned" selected={active === PINNED_WORKSPACES} onPress={() => choose(PINNED_WORKSPACES)} theme={theme} />
         {profiles.map((profile) => (
           <Chip
             key={profile.id}
@@ -443,6 +559,14 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           />
         ))}
       </View>
+      {workspaceList?.map((reference) => (
+        <WorkspaceRow key={reference.key} reference={reference} profiles={profiles} props={props} />
+      ))}
+      {workspaceList?.length === 0 ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, padding: 12 }}>
+          {active === RECENT_WORKSPACES ? "No recent workspaces yet." : "No pinned workspaces yet."}
+        </Text>
+      ) : null}
       {sections.map((section) => {
         const sectionKey = `p:${section.id}`;
         const open = !collapsed.has(sectionKey);
@@ -477,6 +601,10 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
                           first={group.items[0]}
                           label={group.title ?? bucket}
                           count={group.items.length}
+                          hasActiveSubagents={group.items.some((workspace) =>
+                            workspacesWithActiveSubagents.has(workspace.key) ||
+                            reportedSubagentWorkspaceKeys.has(workspace.key),
+                          )}
                           open={groupOpen}
                           onToggle={() => toggle(groupKey)}
                           props={props}

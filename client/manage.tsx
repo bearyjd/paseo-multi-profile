@@ -11,6 +11,8 @@ import { assignProfile } from "./assign";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   type Profile,
+  MAX_RECENT_WORKSPACES,
+  activeSettings,
   formatEnv,
   parseEnv,
   profileIdsInUse,
@@ -135,6 +137,8 @@ function AssignRow({
 
 export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const state = useSettings(profilesSettings);
+  const sidebarSettings = useSettings(activeSettings);
+  const [recentLimit, setRecentLimit] = useState("");
   const paseo = usePaseo();
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -188,6 +192,21 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   }
 
   const profiles = state.values.profiles;
+  const recentLimitValue = Number(recentLimit);
+  const validRecentLimit =
+    /^\d+$/.test(recentLimit) &&
+    recentLimitValue >= 1 &&
+    recentLimitValue <= MAX_RECENT_WORKSPACES;
+
+  async function saveRecentLimit() {
+    if (sidebarSettings.status !== "ready" || !validRecentLimit) return;
+    const saved = await sidebarSettings.save(
+      { ...sidebarSettings.values, recentLimit: recentLimitValue },
+      sidebarSettings.revision,
+    );
+    if (saved) setRecentLimit("");
+  }
+
   /**
    * Saves against the revision this render saw. If another client saved first the host refuses
    * it; reload so the screen shows what they saved, and say so instead of failing silently.
@@ -311,6 +330,35 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
         A profile groups workspaces. Switch the sidebar view to show only one profile. Removing a
         profile keeps its workspaces and moves them to Unassigned.
       </Text>
+      {sidebarSettings.status === "ready" ? (
+        <View style={styles.card}>
+          <Text style={{ color: theme.colors.foreground }}>Recent workspaces</Text>
+          <Text style={styles.muted}>
+            Show 1 to {MAX_RECENT_WORKSPACES} workspaces in Recent.
+          </Text>
+          <TextInput
+            accessibilityLabel="Recent workspace limit"
+            inputMode="numeric"
+            value={recentLimit}
+            placeholder={String(sidebarSettings.values.recentLimit)}
+            placeholderTextColor={theme.colors.foregroundMuted}
+            onChangeText={setRecentLimit}
+            onSubmitEditing={() => void saveRecentLimit()}
+            style={styles.input}
+          />
+          <Pressable
+            accessibilityRole="button"
+            disabled={!validRecentLimit || sidebarSettings.saving}
+            onPress={() => void saveRecentLimit()}
+            style={[styles.button, !validRecentLimit || sidebarSettings.saving ? { opacity: 0.5 } : null]}
+          >
+            <Text style={styles.buttonText}>Save recent limit</Text>
+          </Pressable>
+          {sidebarSettings.saveError ? (
+            <Text style={styles.danger}>{String(sidebarSettings.saveError)}</Text>
+          ) : null}
+        </View>
+      ) : null}
       {state.saveError ? <Text style={styles.danger}>{String(state.saveError)}</Text> : null}
       {profiles.map((profile, index) => (
         <View
