@@ -197,11 +197,13 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
 
   async function saveRecentLimit() {
     if (sidebarSettings.status !== "ready" || !validRecentLimit) return;
+    const submitted = recentLimit;
     const saved = await sidebarSettings.save(
       { ...sidebarSettings.values, recentLimit: recentLimitValue },
       sidebarSettings.revision,
     );
-    if (saved) setRecentLimit("");
+    // Keep anything typed while the save was pending.
+    if (saved) setRecentLimit((typed) => (typed === submitted ? "" : typed));
   }
 
   /**

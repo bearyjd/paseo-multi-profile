@@ -13,11 +13,11 @@ import * as pluginUi from "@getpaseo/plugin/client/ui";
 import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { projectSections } from "./project-sections";
+import { mergeVisits } from "./visit-history";
 import { assignProfile } from "./assign";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
   ALL_PROFILES,
-  MAX_RECENT_WORKSPACES,
   PINNED_WORKSPACES,
   RECENT_WORKSPACES,
   UNASSIGNED,
@@ -448,24 +448,48 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const profileState = useSettings(profilesSettings);
   const activeState = useSettings(activeSettings);
   const history = useSettings(workspaceHistorySettings);
-  const lastRecorded = useRef<string | null>(null);
+  /** Visits not saved yet: quick switches and failed saves must not lose any. */
+  const unsaved = useRef(new Map<string, number>());
+  const flushing = useRef(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [flush, setFlush] = useState(0);
   const selectedKey = props.active.workspace?.key ?? null;
   useEffect(() => {
-    if (!selectedKey) {
-      lastRecorded.current = null;
-      return;
-    }
-    if (history.status !== "ready" || history.saving || lastRecorded.current === selectedKey) return;
-    lastRecorded.current = selectedKey;
-    const previous = Object.entries(history.values.openedAt)
-      .filter(([key]) => key !== selectedKey)
-      .sort(([, a], [, b]) => b - a)
-      .slice(0, MAX_RECENT_WORKSPACES - 1);
-    void history.save(
-      { openedAt: { ...Object.fromEntries(previous), [selectedKey]: Date.now() } },
-      history.revision,
-    );
-  }, [history, selectedKey]);
+    if (!selectedKey) return;
+    unsaved.current.set(selectedKey, Date.now());
+    setFlush((count) => count + 1);
+  }, [selectedKey]);
+  useEffect(() => {
+    if (history.status !== "ready" || history.saving) return;
+    if (flushing.current || retryTimer.current || unsaved.current.size === 0) return;
+    flushing.current = true;
+    const batch = [...unsaved.current];
+    const retryLater = () => {
+      flushing.current = false;
+      retryTimer.current = setTimeout(() => {
+        retryTimer.current = null;
+        setFlush((count) => count + 1);
+      }, 5000);
+      // The save may have lost a race with another window, so read the newer revision.
+      void history.reload();
+    };
+    void history
+      .save({ openedAt: mergeVisits(history.values.openedAt, batch) }, history.revision)
+      .then((saved) => {
+        if (!saved) return retryLater();
+        flushing.current = false;
+        for (const [key, time] of batch) {
+          if (unsaved.current.get(key) === time) unsaved.current.delete(key);
+        }
+        setFlush((count) => count + 1);
+      }, retryLater);
+  }, [history, flush]);
+  useEffect(
+    () => () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    },
+    [],
+  );
   const openedAt = history.status === "ready" ? history.values.openedAt : undefined;
   const recent = useWorkspaces({
     where: (workspace) =>
@@ -499,9 +523,9 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     where: (agent) => !agent.background,
     groupBy: (agent) => agent.workspace.key,
   });
+  // Background children count too: they are grouped under their parent's visible workspace.
   const activeSubagents = useAgents({
     where: (agent) =>
-      !agent.background &&
       agent.parentAgent !== null &&
       (agent.status === "running" || agent.status === "initializing"),
     groupBy: (agent) => [

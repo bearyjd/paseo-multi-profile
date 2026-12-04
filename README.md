@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that separates workspaces into profiles (for example **home** and **work**) on a single daemon. Providers and models are shared; workspaces are not.
 
-- **Sidebar view** "Workspaces by profile": group by profile, switch between one profile or all. The choice is per device.
+- **Sidebar view** "Workspaces by profile": group by profile, filter projects by one profile or show all. The choice is per device.
 - **New workspace field**: pick the profile at creation; it defaults to the one your device is viewing.
 - **Move workspaces** between profiles from the sidebar view.
 - **Optional env separation**: per-profile environment variables (e.g. a separate API key) injected into agents opened in that profile's workspaces.
