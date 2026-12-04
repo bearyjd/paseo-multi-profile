@@ -15,12 +15,45 @@ const LINK_DEF = /^\[([^\]]+)\]:\s/;
 const UNRELEASED = /^## \[Unreleased\]( |$)/;
 const RELEASE_HEADING = /^## \[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2}$/;
 
-export const isVersion = (v) => typeof v === "string" && VERSION.test(v);
+export const isVersion = (v) =>
+  typeof v === "string" && VERSION.test(v) && v.split(".").every((n) => Number.isSafeInteger(Number(n)));
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const versionHeading = (v) => new RegExp(`^## \\[${escapeRegExp(v)}\\]( |$)`);
 const isBlank = (line) => line.trim() === "";
 const isEmptyBody = (lines) => lines.every((l) => isBlank(l) || l.startsWith("### "));
+
+/** A fence line as CommonMark reads it: a backtick fence's info string cannot contain a backtick. */
+function parseFence(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match || (match[1][0] === "`" && match[2].includes("`"))) return null;
+  return { char: match[1][0], length: match[1].length, rest: match[2] };
+}
+
+/**
+ * Walks the lines once. `mask[i]` is true for a fence line or a line inside a fence (headings
+ * there are example text); `open` is true when the last fence is never closed.
+ */
+function scanFences(lines) {
+  let open = null;
+  const mask = lines.map((line) => {
+    const fence = parseFence(line);
+    if (open === null) {
+      if (!fence) return false;
+      open = { char: fence.char, length: fence.length };
+      return true;
+    }
+    // Only spaces and tabs may follow a closing fence, so a non-breaking space does not close it.
+    if (fence && fence.char === open.char && fence.length >= open.length && /^[ \t]*$/.test(fence.rest)) {
+      open = null;
+    }
+    return true;
+  });
+  return { mask, open: open !== null };
+}
+
+const fenceMask = (lines) => scanFences(lines).mask;
+const hasOpenFence = (lines) => scanFences(lines).open;
 
 function splitLines(text) {
   return text.replace(/\r\n/g, "\n").split("\n");
@@ -42,13 +75,15 @@ function trimBlank(lines) {
 }
 
 function headingIndexes(lines, regex) {
-  return lines.flatMap((line, i) => (regex.test(line) ? [i] : []));
+  const fenced = fenceMask(lines);
+  return lines.flatMap((line, i) => (!fenced[i] && regex.test(line) ? [i] : []));
 }
 
 function sectionAt(lines, start) {
   const footer = footerStart(lines);
+  const fenced = fenceMask(lines);
   let end = start + 1;
-  while (end < footer && !lines[end].startsWith("## ")) end++;
+  while (end < footer && (fenced[end] || !lines[end].startsWith("## "))) end++;
   return { start, end, bodyLines: trimBlank(lines.slice(start + 1, end)) };
 }
 
@@ -99,7 +134,10 @@ export function lint(text) {
   }
   const versions = new Map();
   const labels = new Map();
-  for (const line of lines) {
+  const fenced = fenceMask(lines);
+  if (hasOpenFence(lines)) problems.push("unclosed code fence");
+  for (const [i, line] of lines.entries()) {
+    if (fenced[i]) continue;
     const version = /^## \[([^\]]*)\]/.exec(line)?.[1];
     if (version !== undefined && !UNRELEASED.test(line)) {
       versions.set(version, (versions.get(version) ?? 0) + 1);
@@ -151,8 +189,9 @@ export function rollUnreleased(text, version, date, repoUrl) {
   const { start, end, bodyLines } = sectionAt(lines, headingIndexes(lines, UNRELEASED)[0]);
   if (isEmptyBody(bodyLines)) fail('section "## [Unreleased]" is empty');
 
+  const fencedIn = fenceMask(lines);
   const previous = lines
-    .map((line) => /^## \[(\d+\.\d+\.\d+)\]/.exec(line)?.[1])
+    .map((line, i) => (fencedIn[i] ? undefined : /^## \[(\d+\.\d+\.\d+)\]/.exec(line)?.[1]))
     .filter((v) => v !== undefined && compareVersions(v, version) < 0)
     .sort(compareVersions)
     .at(-1);
@@ -175,7 +214,8 @@ export function rollUnreleased(text, version, date, repoUrl) {
   const versionLink = previous
     ? `[${version}]: ${repoUrl}/compare/v${previous}...v${version}`
     : `[${version}]: ${repoUrl}/releases/tag/v${version}`;
-  const at = out.findIndex((line) => /^\[Unreleased\]:/.test(line));
+  const fencedOut = fenceMask(out);
+  const at = out.findIndex((line, i) => !fencedOut[i] && /^\[Unreleased\]:/i.test(line));
   if (at >= 0) {
     out.splice(at, 1, unreleasedLink, versionLink);
   } else {
@@ -195,9 +235,13 @@ export function nextVersion(current, arg) {
     throw new ChangelogError("BAD_VERSION", `bad version "${current}"`);
   }
   const [major, minor, patch] = current.split(".").map(Number);
-  if (arg === "patch") return `${major}.${minor}.${patch + 1}`;
-  if (arg === "minor") return `${major}.${minor + 1}.0`;
-  if (arg === "major") return `${major + 1}.0.0`;
+  const bumps = { patch: `${major}.${minor}.${patch + 1}`, minor: `${major}.${minor + 1}.0`, major: `${major + 1}.0.0` };
+  if (Object.hasOwn(bumps, arg)) {
+    const bumped = bumps[arg];
+    // A component at the limit of exact counting has no valid successor.
+    if (!isVersion(bumped)) throw new ChangelogError("BAD_VERSION", `${current} cannot be bumped by ${arg}: the result is too large`);
+    return bumped;
+  }
   if (!isVersion(arg)) {
     throw new ChangelogError("BAD_BUMP", "bump must be patch, minor, major or x.y.z");
   }

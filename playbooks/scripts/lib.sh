@@ -83,17 +83,21 @@ secret_names() {
 # fixer agent or a mistake; it cannot stop a script that is itself malicious, which would skip
 # this check.
 scripts_unchanged() {
-  local base=${1:-main} changed untracked
+  local base=${1:-main} changed untracked fork
   local -a paths=(playbooks paseo.json package.json package-lock.json tests)
   # The base is checked even when the guard is skipped: callers pass it on to git fetch.
   [[ $base =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable base: $base"
   [ "${PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES:-no}" != yes ] || return 0
   git fetch --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" || die "could not fetch origin/$base"
   git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null || die "origin/$base is not a commit after the fetch"
-  changed=$(git diff --name-only "refs/remotes/origin/$base" -- "${paths[@]}") || die "could not compare with origin/$base"
+  # What matters is what THIS checkout changed since it left the base (commits of the branch,
+  # uncommitted and untracked files), not whether the base has moved on meanwhile: a release run
+  # sits on the audited main for half an hour while other work lands on main.
+  fork=$(git merge-base HEAD "refs/remotes/origin/$base") || die "no common history with origin/$base"
+  changed=$(git diff --name-only "$fork" -- "${paths[@]}") || die "could not compare with origin/$base"
   untracked=$(git ls-files --others --exclude-standard -- "${paths[@]}") || die "could not list untracked files"
   changed=$(printf '%s\n%s\n' "$changed" "$untracked" | LC_ALL=C sort -u | sed '/^$/d')
-  [ -z "$changed" ] || die "refusing to run: these files differ from origin/$base, and scripts run with the Paseo daemon's credentials:
+  [ -z "$changed" ] || die "refusing to run: these files differ from origin/$base (as it was where this checkout left it), and scripts run with the Paseo daemon's credentials:
 $changed
 Review them, then start the run again with allow_script_changes=yes, or update the branch."
 }
