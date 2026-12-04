@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
 # Fake gh for tests/playbook-scripts/harness.sh. State lives in $FAKE.
 echo "gh $*" >> "$FAKE/log"
-args=("$@"); q=""; head=""; repo=""
+args=("$@"); q=""; head=""; repo=""; limit=""
 for ((i = 0; i < $#; i++)); do
-  case "${args[i]}" in --jq) q=${args[i + 1]} ;; --head) head=${args[i + 1]} ;; --repo) repo=${args[i + 1]} ;; esac
+  case "${args[i]}" in --jq) q=${args[i + 1]} ;; --head) head=${args[i + 1]} ;; --repo) repo=${args[i + 1]} ;; --limit) limit=${args[i + 1]} ;; esac
 done
+# EVERY call except `auth status` must name the origin's repository: a gh left to choose by itself would use
+# GH_REPO or whatever the checkout suggests. (gh api takes no --repo: its path must start with repos/o/r/.)
+if [ "$1 $2" != "auth status" ]; then
+  if [ "$1" = api ]; then
+    for a in "$@"; do case "$a" in repos/*) [[ "$a" == repos/o/r/* ]] || { echo "gh: wrong repository in the api path: $*" >&2; exit 8; } ;; esac; done
+  else
+    [ "$repo" = o/r ] || { echo "gh: --repo o/r is missing: $*" >&2; exit 8; }
+  fi
+fi
 # The harness can make gh print a message (to stderr) and fail, like a gh that echoes a credential URL.
 if [ -f "$FAKE/gh_stderr" ]; then cat "$FAKE/gh_stderr" >&2; exit 1; fi
-# From the release section on, listing and creating pull requests must name the origin's repository (gh would
-# otherwise use GH_REPO or whatever the checkout suggests).
-if [ -f "$FAKE/require_repo" ]; then
-  case "$1 $2" in
-    "pr list" | "pr create") [ "$repo" = o/r ] || { echo "gh: --repo o/r is missing: $*" >&2; exit 8; } ;;
-  esac
-fi
-out() { if [ -n "$q" ]; then jq -c "$q" "$FAKE/$1"; else cat "$FAKE/$1"; fi; }
+out() {
+  local f=$FAKE/$1
+  # Like gh pr list --limit N: only the first N entries come back (gh's default is 30).
+  if [ "$2" = list ]; then jq -c --argjson n "${limit:-30}" '.[:$n]' "$f" >"$FAKE/limited.json" && f=$FAKE/limited.json; fi
+  if [ -n "$q" ]; then jq -c "$q" "$f"; else cat "$f"; fi
+}
 case "$1 $2" in
   "auth status") exit 0 ;;
-  "pr list") if [[ " $* " == *" --state merged "* ]]; then out merged.json; else out prs.json; fi ;;
+  "pr list") if [[ " $* " == *" --state merged "* ]]; then out merged.json list; else out prs.json list; fi ;;
   "pr create")
     [ -t 0 ] || cat >/dev/null
     sha=$(git rev-parse "refs/heads/$head")
@@ -29,6 +36,10 @@ case "$1 $2" in
     # A merge that retargets the PR on the way (the file is set by the test).
     if [ -f "$FAKE/merge-retargets" ]; then jq '.baseRefName = "dev"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"; fi ;;
   "run list") out runs.json ;;
+  "api repos/o/r/actions/runs/"*)
+    # A workflow run: path and head commit as the script's --jq prints them (tab separated), from $FAKE/runinfo/<id>.
+    [ -f "$FAKE/runinfo/${2##*/}" ] || { echo "gh: HTTP 404 $*" >&2; exit 1; }
+    cat "$FAKE/runinfo/${2##*/}" ;;
   "api --paginate")
     # The published releases as the REST API lists them (releases.json holds them as gh release list does).
     if [ -f "$FAKE/release_error" ]; then cat "$FAKE/release_error" >&2; exit 1; fi

@@ -41,6 +41,43 @@ describe("playbooks", () => {
     expect(script).not.toMatch(/never overwrites/);
   });
 
+  // The review the release playbook accepts is exactly what the prompt, the description and the changelog say, and the
+  // reviewer is asked to stay under the size the plugin can hand to the next step as one environment variable.
+  it("state the release review rules exactly and the reviewer's size cap", () => {
+    const release = playbooks.find(({ name }) => name === "release.yaml").doc;
+    const review = release.steps.find((step) => step.id === "review").role.prompt.replace(/\s+/g, " ");
+    const description = release.description.replace(/\s+/g, " ");
+    const changelog = readFileSync(dir + "../CHANGELOG.md", "utf8");
+    const exact = /case, a trailing full stop or exclamation mark, and surrounding bold, italic, heading or quote markers are ignored/;
+    for (const [name, text] of [["prompt", review], ["description", description], ["CHANGELOG.md", changelog]]) {
+      expect(text, name).toMatch(exact);
+      expect(text, name).not.toMatch(/case, punctuation and Markdown are ignored/);
+    }
+    expect(review).toMatch(/at most 20 numbered objections, each at most 600 characters/);
+    expect(description).toMatch(/at most 20 numbered objections of at most 600 characters each/);
+    expect(description).toMatch(/environment variable/);
+    expect(description).toMatch(/guidance in the reviewer prompt, not enforced/);
+    expect(changelog).toMatch(/at most 20 numbered objections of at most 600 characters each/);
+  });
+
+  // What the release and live-test descriptions and the changelog promise about the prepare step's checks.
+  it("document the prepare guard, the strict and fork comparisons and the tag rule", () => {
+    const release = playbooks.find(({ name }) => name === "release.yaml").doc.description;
+    const live = playbooks.find(({ name }) => name === "live-test.yaml").doc.description;
+    const changelog = readFileSync(dir + "../CHANGELOG.md", "utf8");
+    expect(release).toMatch(/imports scripts\/lib helpers only after checking/);
+    expect(release).toMatch(/malicious helper/);
+    expect(release).toMatch(/file modes are unchanged/);
+    expect(live).toMatch(/tip of origin\/main/);
+    expect(live).toMatch(/tag on origin is accepted even when no branch contains its commit/);
+    expect(changelog).toMatch(/compare with the tip of origin\/<base>/);
+    expect(changelog).toMatch(/compare with the fork point/);
+    expect(changelog).toMatch(/skip-worktree/);
+    expect(changelog).toMatch(/lease on the commit this run prepared/);
+    expect(changelog).toMatch(/1000 or more pull requests/);
+    expect(changelog).toMatch(/type change/);
+  });
+
   it("only name scripts that exist and are executable", () => {
     const bad = [];
     for (const { name, step } of steps) {

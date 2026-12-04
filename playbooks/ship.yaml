@@ -1,5 +1,5 @@
 title: Ship a change
-description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ were changed in this checkout since it left origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
+description: Takes the current feature branch to a merged pull request. Adversarial review and fixes, npm run check, a human gate on the exact files and commits, then scripts commit, push, open the PR, wait for CI and merge on your approval. Start it in the workspace that holds the change (Start, not Start in a new workspace). The scripts run with the daemon's credentials. Before running, they refuse when playbooks/, paseo.json, package.json, package-lock.json or tests/ were changed in this checkout since it left origin/<base> (start with allow_script_changes=yes after reviewing those files). That guard runs from the workspace copy of the scripts, so it only catches honest mistakes and edits by a branch or an agent. A script or lib.sh that was itself changed to skip the guard is not stopped, and npm run check runs the branch's own code before you approve anything. Start Ship only on code you trust. Steps that run the branch's code before anything is approved (preflight, check, snapshot) compare with the current tip of origin/<base>; the steps that wait on CI or a human (publish, ci, merge) compare with the commit where this checkout left the base, so main moving on meanwhile does not block them. Every gh call names the repository of the origin remote with --repo, and the run is refused when GH_REPO names another repository. CI is judged by the required check run of the workflow at required_workflow_path, and the merge step looks at CI again right before merging, refusing unless it is still green. The merge is pinned to the approved head commit, but GitHub offers no way to pin the base branch, so a pull request retargeted in the instant between the script's base check and the merge call would merge into the other branch (reported afterwards, not prevented).
 
 inputs:
   summary:
@@ -10,6 +10,11 @@ inputs:
     type: string
     default: main
     description: Branch the pull request merges into
+  required_workflow_path:
+    type: string
+    default: .github/workflows/ci.yml
+    description: Path of the workflow whose check run must be green. The check is accepted only when the workflow run behind it (read from the check's details URL) has this path, so a workflow elsewhere that reuses the check name does not count. Needs gh api access to the repository's Actions runs
+
   allow_script_changes:
     type: enum
     values: ["no", "yes"]
@@ -156,7 +161,7 @@ steps:
     title: Wait for CI
     needs: [publish]
     script: { run: wait-ci.sh, poll: 1m }
-    inputs: [pr_number, head_sha, base, allow_script_changes]
+    inputs: [pr_number, head_sha, base, required_workflow_path, allow_script_changes]
     outputs:
       ci_result: { type: string }
     outcomes: [green, red]
@@ -181,7 +186,7 @@ steps:
     title: Merge the pull request
     needs: [merge_gate]
     script: { run: merge-pr.sh }
-    inputs: [pr_number, head_sha, base, allow_script_changes]
+    inputs: [pr_number, head_sha, base, required_workflow_path, allow_script_changes]
     outputs:
       merge_commit: { type: string }
     timeout: 5m

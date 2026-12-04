@@ -15,13 +15,17 @@ id=${PLAYBOOK_INPUT_PLUGIN_ID:?}
 expect=${PLAYBOOK_INPUT_EXPECT_COMMIT:-}
 [[ $id == *-dev ]] || die "refusing plugin id '$id': only an id ending in -dev may be replaced"
 if [ -n "$expect" ]; then
-  # A restore refused by the guard leaves the plugin on the test commit: say how to restore by hand.
-  if ! guard=$(scripts_unchanged main 2>&1 >/dev/null); then
+  # A restore refused by the guard leaves the plugin as it is: read what it reports (read-only) and say so.
+  if ! guard=$(scripts_unchanged main fork 2>&1 >/dev/null); then
+    now=$(clip 600 "$(paseo plugin ls 2>&1 | head -n 20)") || now="(paseo plugin ls failed)"
     die "$guard
-The restore was refused, so $id is still on the test commit $expect. The refusal is safe. To restore by hand once you have reviewed the differences: paseo plugin update $id --ref $ref"
+The restore was refused, so $id was not changed. It MAY still run the test commit $expect (or something else: another install may have changed it since).
+paseo plugin ls reports:
+$now
+The refusal is safe. If you want to restore by hand, first check with paseo plugin ls that $id still runs $expect, then review the differences and run: paseo plugin update $id --ref $ref"
   fi
 else
-  scripts_unchanged main
+  scripts_unchanged main fork
 fi
 remote=$(git remote get-url origin)
 resolve_ref "$ref"

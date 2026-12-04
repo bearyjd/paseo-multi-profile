@@ -11,7 +11,8 @@ title=${PLAYBOOK_INPUT_PR_TITLE:?}
 message=${PLAYBOOK_INPUT_COMMIT_MESSAGE:?}
 body=${PLAYBOOK_INPUT_PR_BODY:?}
 
-scripts_unchanged "$base"
+scripts_unchanged "$base" fork
+origin_repo
 feature_branch "$base"
 branch=$BRANCH
 [ "$branch" = "$approved_branch" ] || die "now on $branch, but $approved_branch was approved; nothing was committed"
@@ -48,13 +49,13 @@ fi
 run_redacted git push --quiet -u origin "$sha:refs/heads/$branch" || die "git push failed"
 
 find_prs() {
-  gh pr list --head "$branch" --base "$base" --state open --limit 100 \
+  gh pr list --repo "$REPO" --head "$branch" --base "$base" --state open --limit 100 \
     --json number,url,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)]'
 }
 prs=$(find_prs) || die "pushed $sha, but the pull request lookup failed"
 note="reused the open pull request (its title and body were not changed)"
 if [ "$(jq length <<<"$prs")" -eq 0 ]; then
-  printf '%s\n' "$body" | run_redacted gh pr create --base "$base" --head "$branch" --title "$title" --body-file - ||
+  printf '%s\n' "$body" | run_redacted gh pr create --repo "$REPO" --base "$base" --head "$branch" --title "$title" --body-file - ||
     die "pushed $sha, but gh pr create failed"
   prs=$(find_prs) || die "pull request created, but the lookup failed"
   note="opened a pull request"

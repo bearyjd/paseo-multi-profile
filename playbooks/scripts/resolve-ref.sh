@@ -3,7 +3,7 @@
 . "$(dirname "$0")/lib.sh"
 
 ref=${PLAYBOOK_INPUT_REF:?}
-scripts_unchanged main
+scripts_unchanged main strict
 # Ask origin first, then fetch: the commit is verified to exist here (fetched by id if the branch
 # moved or was force-pushed in between), so the checklist can be told it was fetched.
 resolve_ref "$ref"
