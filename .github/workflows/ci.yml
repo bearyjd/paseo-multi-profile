@@ -5,6 +5,11 @@ on:
     branches: [main, dev]
   pull_request:
   workflow_call:
+    inputs:
+      ref:
+        description: A commit to check out instead of the event's own
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -14,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:

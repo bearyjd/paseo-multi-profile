@@ -20,8 +20,10 @@ export function redact(text) {
 }
 
 export function parseRepo(url) {
+  // The host must be github.com: user info cannot contain "?" or "#", so text in a query or fragment
+  // is never taken for the authority. Host case, a trailing slash and the default https port are fine.
   const match =
-    /^(?:https:\/\/(?:[^/@\s]*@)?github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(
+    /^(?:https:\/\/(?:[^/@\s?#]*@)?github\.com(?::443)?\/|ssh:\/\/(?:[^/@\s?#]+@)?github\.com(?::\d+)?\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
       url.trim(),
     );
   return match ? { owner: match[1], repo: match[2] } : null;
@@ -65,7 +67,7 @@ export function matchPrs(list, { owner, headRef, headSha, state }) {
   const matches = list.filter(
     (pr) =>
       !pr.isCrossRepository &&
-      pr.headRepositoryOwner?.login === owner &&
+      pr.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase() &&
       pr.headRefName === headRef &&
       pr.state === state &&
       (headSha === undefined || pr.headRefOid === headSha),

@@ -10,14 +10,27 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: dev-release
+  # A run on any other branch gets a group of its own, so a refused manual run cannot displace a queued one.
+  group: ${{ github.ref == 'refs/heads/dev' && 'dev-release' || format('dev-release-refused-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  # A manual run on another branch would publish that branch as dev-latest.
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          if [ "${GITHUB_REF}" != refs/heads/dev ]; then
+            echo "::error::Run Dev release on the dev branch: gh workflow run dev-release.yml --ref dev"
+            exit 1
+          fi
+
   check:
+    needs: guard
     uses: ./.github/workflows/ci.yml
 
   publish:

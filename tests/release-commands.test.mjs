@@ -82,12 +82,14 @@ function fakeIo({ script = [], files = {}, lockError, interruptAt, http } = {}) 
   };
   const defaults = [
     ["git remote get-url origin", () => success("https://github.com/o/r.git\n")],
+    ["git remote get-url --push --all origin", () => success("https://github.com/o/r.git\n")],
     ["git status --porcelain", () => success()],
     ["git branch --show-current", () => success(`${state.branch}\n`)],
     ["git fetch", () => success()],
     ["git rev-parse HEAD", () => success(`${state.head}\n`)],
-    ["git rev-parse origin/main", () => success(`${HEAD}\n`)],
+    ["git rev-parse refs/remotes/origin/main", () => success(`${HEAD}\n`)],
     ["git rev-parse -q --verify", () => failure(1)],
+    [`git rev-parse --verify ${COMMIT}^{commit}`, () => success(`${COMMIT}\n`)],
     ["git rev-parse --verify", () => success(`${TARGET}\n`)],
     ["git ls-remote", () => success()],
     ["git switch -c", (args) => ((state.branch = args[2]), success())],
@@ -244,11 +246,12 @@ describe("prepare", () => {
     expect(result.log.map((line) => line.replace(/ --body [\s\S]*/, ""))).toEqual([
       "lock",
       "git remote get-url origin",
+      "git remote get-url --push --all origin",
       "git status --porcelain",
       "git branch --show-current",
-      "git fetch origin main",
+      "git fetch origin +refs/heads/main:refs/remotes/origin/main",
       "git rev-parse HEAD",
-      "git rev-parse origin/main",
+      "git rev-parse refs/remotes/origin/main",
       `git rev-parse -q --verify ${REF}`,
       `git ls-remote origin ${REF} ${REF}^{}`,
       `git rev-parse -q --verify ${BRANCH_REF}`,
@@ -260,7 +263,7 @@ describe("prepare", () => {
       "git add package.json package-lock.json CHANGELOG.md",
       "git commit -m Release 0.3.0",
       "git rev-parse HEAD",
-      `git push -u origin ${BRANCH_REF}:${BRANCH_REF}`,
+      `git push --no-follow-tags --force-with-lease=${BRANCH_REF}: -u origin ${BRANCH_REF}:${BRANCH_REF}`,
       "gh pr create --repo o/r --base main --head release/v0.3.0 --title Release 0.3.0",
       "unlock",
     ]);
@@ -290,7 +293,7 @@ describe("prepare", () => {
     ["not on main", [["git branch --show-current", success("topic\n")]], "run prepare on main (current: topic)"],
     ["detached", [["git branch --show-current", success()]], "detached HEAD"],
     ["fetch fails", [["git fetch", timeout()]], "fetch failed: timed out"],
-    ["behind origin", [["git rev-parse origin/main", success(OTHER)]], "main is not equal to origin/main"],
+    ["behind origin", [["git rev-parse refs/remotes/origin/main", success(OTHER)]], "main is not equal to origin/main"],
     ["local tag", [[`git rev-parse -q --verify ${REF}`, success(OTHER)]], "tag v0.3.0 already exists"],
     ["remote tag", [[`git ls-remote origin ${REF}`, refs([OTHER, REF])]], "tag v0.3.0 already exists"],
     ["tag lookup", [[`git ls-remote origin ${REF}`, failure(128, "denied")]], "tag lookup failed: denied"],
@@ -348,7 +351,7 @@ describe("prepare", () => {
     const url = "https://x:ghp_FAKESECRET1234567890abcd@gitlab.com/o/r";
     const result = await release(PREPARE, { script: [["git remote get-url", success(url)]] });
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("[redacted]");
+    expect(result.stderr).toContain("cannot parse origin URL");
     expect(result.stderr).not.toContain("FAKESECRET");
   });
 
@@ -443,7 +446,7 @@ describe("prepare", () => {
 });
 
 describe("tag", () => {
-  const pushLine = `git push origin ${REF}:${REF}`;
+  const pushLine = `git push --no-follow-tags origin ${REF}:${REF}`;
 
   it("tags the merged release commit", async () => {
     const result = await release(TAG);
@@ -451,9 +454,10 @@ describe("tag", () => {
     expect(result.log.map((line) => line.replace(/ -L 100 [\s\S]*/, ""))).toEqual([
       "lock",
       "git remote get-url origin",
-      "git fetch origin main",
+      "git remote get-url --push --all origin",
+      "git fetch origin +refs/heads/main:refs/remotes/origin/main",
       "gh pr list --repo o/r --head release/v0.3.0 --base main --state merged",
-      `git merge-base --is-ancestor ${TARGET} origin/main`,
+      `git merge-base --is-ancestor ${TARGET} refs/remotes/origin/main`,
       `git show ${TARGET}:package.json`,
       `git show ${TARGET}:CHANGELOG.md`,
       `git rev-parse -q --verify ${REF}^{commit}`,
@@ -467,7 +471,7 @@ describe("tag", () => {
 
   it("fetches main without --tags", async () => {
     const { calls } = await release(TAG);
-    expect(calls.find((c) => c.args[0] === "fetch").args).toEqual(["fetch", "origin", "main"]);
+    expect(calls.find((c) => c.args[0] === "fetch").args).toEqual(["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
   });
 
   it("uses --commit without asking gh", async () => {
@@ -619,8 +623,8 @@ describe("node io", () => {
 
   it("maps child results", () => {
     const run = createRunner(tmpdir());
-    expect(run("node", ["-e", "process.stdout.write('hi')"])).toMatchObject({ code: 0, stdout: "hi" });
-    expect(run("node", ["-e", "console.error('no'); process.exit(3)"])).toMatchObject({
+    expect(run("node", ["-e", "require('node:fs').writeSync(1, 'hi')"])).toMatchObject({ code: 0, stdout: "hi" });
+    expect(run("node", ["-e", "require('node:fs').writeSync(2, 'no\\n'); process.exit(3)"])).toMatchObject({
       code: 3,
       stderr: "no\n",
       timedOut: false,
@@ -648,8 +652,9 @@ describe("registry", () => {
     expect(result.stderr).toContain("getpaseo/plugins");
     expect(result.log).toEqual([
       "git remote get-url origin",
-      "git fetch origin main",
-      `git merge-base --is-ancestor ${COMMIT} origin/main`,
+      "git fetch origin +refs/heads/main:refs/remotes/origin/main",
+      `git rev-parse --verify ${COMMIT}^{commit}`,
+      `git merge-base --is-ancestor ${COMMIT} refs/remotes/origin/main`,
       `git show ${COMMIT}:paseo-plugin.json`,
     ]);
   });
@@ -727,5 +732,183 @@ describe("registry", () => {
     const result = await release(REGISTRY, { script: [["git remote get-url", success(url)]] });
     expect(result.code).toBe(1);
     expect(result.stderr).not.toContain("FAKESECRET");
+  });
+});
+
+describe("review fixes", () => {
+  const PUSH_URL = "git remote get-url --push";
+  const pushCalls = (result) => result.calls.filter((c) => c.args[0] === "push").map((c) => c.args);
+
+  it("never lets git push follow tags", async () => {
+    for (const result of [await release(PREPARE), await release(TAG)]) {
+      const pushes = pushCalls(result);
+      expect(pushes).toHaveLength(1);
+      expect(pushes[0]).toContain("--no-follow-tags");
+    }
+  });
+
+  it("creates the release branch only if it does not exist yet", async () => {
+    const [push] = pushCalls(await release(PREPARE));
+    expect(push).toContain(`--force-with-lease=${BRANCH_REF}:`);
+  });
+
+  it.each([
+    ["another repository", "https://github.com/evil/fork.git"],
+    ["another host", "https://gitlab.com/o/r.git"],
+    ["an ssh form of another repository", "git@github.com:evil/r.git"],
+    ["a local path", "/srv/git/r.git"],
+  ])("refuses to push when origin pushes to %s", async (_name, url) => {
+    for (const argv of [PREPARE, TAG]) {
+      const result = await release(argv, { script: [[PUSH_URL, success(`${url}\n`)]] });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("origin pushes to");
+      expect(result.mutations()).toEqual([]);
+    }
+  });
+
+  it("accepts the same repository spelled differently for pushing", async () => {
+    for (const url of ["git@github.com:O/R.git", "https://tok@github.com/o/r"]) {
+      const result = await release(PREPARE, { script: [[PUSH_URL, success(`${url}\n`)]] });
+      expect(result.code).toBe(0);
+    }
+  });
+
+  it("does not leak push URL credentials", async () => {
+    const url = "https://x:ghp_FAKESECRET1234567890abcd@github.com/evil/fork.git";
+    const result = await release(PREPARE, { script: [[PUSH_URL, success(url)]] });
+    expect(result.stderr).toContain("origin pushes to");
+    expect(result.stderr).not.toContain("FAKESECRET");
+  });
+
+  it("finds the merged pull request whatever case the owner is written in", async () => {
+    const merged = pr({ state: "MERGED", headRepositoryOwner: { login: "O" } });
+    const result = await release(TAG, { script: [["gh pr list", success(JSON.stringify([merged]))]] });
+    expect(result.code).toBe(0);
+  });
+
+  it("compares pull request owners without regard to case", () => {
+    const query = { owner: "BearyJD", headRef: "release/v0.3.0", state: "OPEN" };
+    expect(matchPrs([pr({ headRepositoryOwner: { login: "bearyjd" } })], query).kind).toBe("one");
+  });
+
+  it("checks main ancestry against the fully qualified ref", async () => {
+    for (const result of [await release(TAG), await release(["registry", COMMIT])]) {
+      const checks = result.log.filter((line) => line.startsWith("git merge-base"));
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toContain("refs/remotes/origin/main");
+    }
+  });
+
+  it("does not take a tag object for a commit in registry", async () => {
+    const tagObject = "9".repeat(40);
+    const script = [[`git rev-parse --verify ${tagObject}^{commit}`, success(`${COMMIT}\n`)]];
+    const result = await release(["registry", tagObject], { script });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`${tagObject} is not a commit`);
+    expect(result.stderr).toContain(COMMIT);
+    expect(result.fetched).toEqual([]);
+  });
+
+  it("rejects an unknown object in registry", async () => {
+    const unknown = "8".repeat(40);
+    const script = [[`git rev-parse --verify ${unknown}^{commit}`, failure(128)]];
+    const result = await release(["registry", unknown], { script });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`unknown commit ${unknown}`);
+  });
+});
+
+describe("second review fixes", () => {
+  const PUSH_URLS = "git remote get-url --push --all";
+  const urls = (...list) => success(`${list.join("\n")}\n`);
+
+  it("checks every push URL, not only the first", async () => {
+    for (const argv of [PREPARE, TAG]) {
+      const second = urls("https://github.com/o/r.git", "https://github.com/evil/fork.git");
+      const result = await release(argv, { script: [[PUSH_URLS, second]] });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("origin pushes to evil/fork");
+      expect(result.mutations()).toEqual([]);
+    }
+  });
+
+  it("accepts several push URLs that all name this repository", async () => {
+    const same = urls("https://github.com/o/r.git", "git@github.com:O/R.git", "ssh://git@github.com/o/r.git");
+    expect((await release(PREPARE, { script: [[PUSH_URLS, same]] })).code).toBe(0);
+  });
+
+  it.each(["ssh://git@github.com/o/r.git", "ssh://github.com:22/o/r", "ssh://git@github.com/o/r"])(
+    "accepts the ssh push URL %s",
+    async (url) => {
+      expect((await release(PREPARE, { script: [[PUSH_URLS, urls(url)]] })).code).toBe(0);
+    },
+  );
+
+  it.each([
+    "https://mirror.example/o/r?access_token=example-secret",
+    "https://mirror.example/o/r#frag-secret",
+    "https://user:pw-secret@mirror.example/o/r",
+  ])("never prints a rejected push URL: %s", async (url) => {
+    const result = await release(PREPARE, { script: [[PUSH_URLS, urls(url)]] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("origin pushes to a destination that is not a GitHub repository");
+    expect(result.stderr).not.toMatch(/secret|mirror\.example/);
+  });
+
+  it("fetches main into its tracking ref before any ancestry check", async () => {
+    for (const result of [await release(PREPARE), await release(TAG), await release(["registry", COMMIT])]) {
+      const fetch = result.calls.find((c) => c.args[0] === "fetch");
+      expect(fetch.args).toEqual(["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+    }
+  });
+});
+
+describe("third review fixes", () => {
+  const PUSH_URLS = "git remote get-url --push --all";
+  const urls = (...list) => success(`${list.join("\n")}\n`);
+
+  it.each([
+    "https://github.com/o/r.git/",
+    "https://github.com:443/o/r",
+    "https://GitHub.com/O/R",
+    "ssh://git@GitHub.com/O/R",
+    "ssh://git@github.com:22/O/R",
+  ])("accepts %s as a spelling of the repository", (url) => {
+    expect(parseRepo(url)).toEqual({ owner: expect.stringMatching(/^o$/i), repo: expect.stringMatching(/^r$/i) });
+  });
+
+  it.each([
+    "https://example.invalid?x=@github.com/o/r",
+    "https://example.invalid#@github.com/o/r",
+    "https://user@evil.example@github.com/o/r",
+    "https://github.com.evil.example/o/r",
+    "https://github.com/o/r?access_token=x",
+    "https://github.com/o/r#frag",
+    "https://github.com:8443/o/r",
+    "ssh://git@github.com.evil.example/o/r",
+  ])("rejects %s", (url) => {
+    expect(parseRepo(url)).toBeNull();
+  });
+
+  it("refuses a second push URL on another host that only mentions github.com in a query", async () => {
+    const second = urls("https://github.com/o/r.git", "https://example.invalid?x=@github.com/o/r");
+    const result = await release(PREPARE, { script: [[PUSH_URLS, second]] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("origin pushes to a destination that is not a GitHub repository");
+    expect(result.mutations()).toEqual([]);
+  });
+
+  it("accepts other spellings of the same repository among several push URLs", async () => {
+    const spellings = urls("https://github.com/o/r.git", "https://github.com/o/r.git/", "https://github.com:443/o/r", "ssh://git@GitHub.com/O/R");
+    expect((await release(PREPARE, { script: [[PUSH_URLS, spellings]] })).code).toBe(0);
+  });
+
+  it("never prints an origin URL that cannot be parsed", async () => {
+    for (const url of ["https://github.com/o/r?access_token=fixture-secret", "https://x:fixture-secret@example.invalid/o/r", "/srv/fixture-secret/r.git"]) {
+      const result = await release(PREPARE, { script: [["git remote get-url origin", success(url)]] });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("cannot parse origin URL");
+      expect(result.stderr).not.toContain("fixture-secret");
+    }
   });
 });
