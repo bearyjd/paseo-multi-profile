@@ -1,6 +1,7 @@
 import {
   type PluginSidebarViewProps,
   type WorkspaceRef,
+  type ProjectRef,
   useAgents,
   useSettings,
   useWorkspace,
@@ -8,7 +9,8 @@ import {
   usePaseo,
 } from "@getpaseo/plugin/client";
 import type { WorkspaceIndicator as Indicator } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import * as pluginUi from "@getpaseo/plugin/client/ui";
+import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { assignProfile } from "./assign";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
@@ -26,13 +28,21 @@ import {
   type Profile,
 } from "../shared/profiles";
 
+const { Icon } = pluginUi;
+
 // SDK 0.17 exposes theme colors only. Match Paseo's base row and small metadata text.
 const rowText = { fontSize: 14, lineHeight: 20 };
 const detailText = { fontSize: 12, lineHeight: 16 };
 
 type Props = Pick<PluginSidebarViewProps, "theme" | "layout" | "navigation" | "active">;
 
-function ProjectInitial({ name, theme }: { name: string; theme: Props["theme"] }) {
+// The plugin also runs on app versions that predate the host-rendered ProjectIcon.
+const HostProjectIcon = (pluginUi as typeof pluginUi & {
+  ProjectIcon?: ComponentType<{ project: ProjectRef; size?: number }>;
+}).ProjectIcon;
+
+function ProjectArtwork({ project, name, theme }: { project: ProjectRef; name: string; theme: Props["theme"] }) {
+  if (HostProjectIcon) return <HostProjectIcon project={project} size={20} />;
   const shortName = name.trim().split("/").filter(Boolean).pop() ?? "";
   return (
     <View style={{
@@ -160,7 +170,7 @@ function WorkspaceRow({
           onLongPress={() => openMenu()}
           {...contextMenu}
         >
-          {showProject ? <ProjectInitial name={workspace.projectDisplayName} theme={theme} /> : null}
+          {showProject ? <ProjectArtwork project={workspace.project} name={workspace.projectDisplayName} theme={theme} /> : null}
           <View style={{ width: 20, alignItems: "center" }}>
             <WorkspaceIndicator status={workspace.indicator} theme={theme} />
           </View>
@@ -295,7 +305,7 @@ function ProjectHeader({
         label={label}
         count={count}
         depth={1}
-        showProjectIcon
+        project={project ?? undefined}
         hasActiveSubagents={hasActiveSubagents}
         open={open}
         onToggle={onToggle}
@@ -375,7 +385,7 @@ function TreeHeader({
   count,
   depth,
   hasActiveSubagents = false,
-  showProjectIcon = false,
+  project,
   open,
   onToggle,
   onMenu,
@@ -385,7 +395,7 @@ function TreeHeader({
   count: number;
   depth: 0 | 1;
   hasActiveSubagents?: boolean;
-  showProjectIcon?: boolean;
+  project?: ProjectRef;
   open: boolean;
   onToggle(): void;
   /** Right click or long press. */
@@ -414,7 +424,7 @@ function TreeHeader({
       <Text style={{ color: theme.colors.foregroundMuted, ...detailText, width: 12 }}>
         {open ? "▾" : "▸"}
       </Text>
-      {showProjectIcon ? <ProjectInitial name={label} theme={theme} /> : null}
+      {project ? <ProjectArtwork project={project} name={label} theme={theme} /> : null}
       <Text
         numberOfLines={1}
         style={{
