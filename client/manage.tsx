@@ -11,6 +11,8 @@ import { assignProfile } from "./assign";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   type Profile,
+  MAX_RECENT_WORKSPACES,
+  activeSettings,
   formatEnv,
   parseEnv,
   profileIdsInUse,
@@ -92,10 +94,6 @@ function AssignRow({
     <View style={{ gap: 6, paddingVertical: 6 }}>
       <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 14 }}>
         {workspace.title ?? workspace.name}
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          {"  "}
-          {workspace.projectDisplayName}
-        </Text>
       </Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         {options.map((option) => {
@@ -135,6 +133,8 @@ function AssignRow({
 
 export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const state = useSettings(profilesSettings);
+  const sidebarSettings = useSettings(activeSettings);
+  const [recentLimit, setRecentLimit] = useState("");
   const paseo = usePaseo();
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -148,9 +148,10 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
   // One group per label in use; used to avoid reusing the id of a removed profile.
   const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
-  const workspaces = useWorkspaces({
+  const projects = useWorkspaces({
     where: (workspace) => !workspace.background,
-    orderBy: "name",
+    orderBy: (a, b) => a.projectDisplayName.localeCompare(b.projectDisplayName) || a.name.localeCompare(b.name),
+    groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
   });
 
   const styles = useMemo(
@@ -188,6 +189,25 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   }
 
   const profiles = state.values.profiles;
+  const recentLimitValue = Number(recentLimit);
+  const validRecentLimit =
+    /^\d+$/.test(recentLimit) &&
+    recentLimitValue >= 1 &&
+    recentLimitValue <= MAX_RECENT_WORKSPACES;
+
+  async function saveRecentLimit() {
+    if (sidebarSettings.status !== "ready" || !validRecentLimit) return;
+    const submitted = recentLimit;
+    const saved = await sidebarSettings.save(
+      { ...sidebarSettings.values, recentLimit: recentLimitValue },
+      sidebarSettings.revision,
+    );
+    // A refused save means this screen's revision is old; read the new one so Save works again.
+    if (!saved) await sidebarSettings.reload();
+    // Keep anything typed while the save was pending.
+    if (saved) setRecentLimit((typed) => (typed === submitted ? "" : typed));
+  }
+
   /**
    * Saves against the revision this render saw. If another client saved first the host refuses
    * it; reload so the screen shows what they saved, and say so instead of failing silently.
@@ -308,9 +328,38 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     >
       <Text style={styles.h}>Profiles</Text>
       <Text style={styles.muted}>
-        A profile groups workspaces. Switch the sidebar view to show only one profile. Removing a
-        profile keeps its workspaces and moves them to Unassigned.
+        Assign profiles to individual workspaces. The sidebar keeps workspaces from the same project
+        together.
       </Text>
+      {sidebarSettings.status === "ready" ? (
+        <View style={styles.card}>
+          <Text style={{ color: theme.colors.foreground }}>Recent workspaces</Text>
+          <Text style={styles.muted}>
+            Show 1 to {MAX_RECENT_WORKSPACES} workspaces in Recent.
+          </Text>
+          <TextInput
+            accessibilityLabel="Recent workspace limit"
+            inputMode="numeric"
+            value={recentLimit}
+            placeholder={String(sidebarSettings.values.recentLimit)}
+            placeholderTextColor={theme.colors.foregroundMuted}
+            onChangeText={setRecentLimit}
+            onSubmitEditing={() => void saveRecentLimit()}
+            style={styles.input}
+          />
+          <Pressable
+            accessibilityRole="button"
+            disabled={!validRecentLimit || sidebarSettings.saving}
+            onPress={() => void saveRecentLimit()}
+            style={[styles.button, !validRecentLimit || sidebarSettings.saving ? { opacity: 0.5 } : null]}
+          >
+            <Text style={styles.buttonText}>Save recent limit</Text>
+          </Pressable>
+          {sidebarSettings.saveError ? (
+            <Text style={styles.danger}>{String(sidebarSettings.saveError)}</Text>
+          ) : null}
+        </View>
+      ) : null}
       {state.saveError ? <Text style={styles.danger}>{String(state.saveError)}</Text> : null}
       {profiles.map((profile, index) => (
         <View
@@ -447,14 +496,21 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
       </View>
       <Text style={[styles.h, { marginTop: 8 }]}>Assign workspaces</Text>
       <Text style={styles.muted}>
-        Pick a profile for each workspace. None leaves it under Unassigned.
+        Pick a profile for each workspace. None clears its assignment.
       </Text>
       <View style={styles.card}>
-        {workspaces.length === 0 ? (
+        {projects.length === 0 ? (
           <Text style={styles.muted}>No workspaces yet.</Text>
         ) : (
-          workspaces.map((reference) => (
-            <AssignRow key={reference.key} reference={reference} profiles={profiles} theme={theme} />
+          projects.map((project) => (
+            <View key={project.key}>
+              <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600" }}>
+                {project.title}
+              </Text>
+              {project.items.map((reference) => (
+                <AssignRow key={reference.key} reference={reference} profiles={profiles} theme={theme} />
+              ))}
+            </View>
           ))
         )}
       </View>

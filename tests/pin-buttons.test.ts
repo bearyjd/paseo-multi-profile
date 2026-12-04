@@ -1,0 +1,115 @@
+import { describe, expect, it, vi } from "vitest";
+import { startPinButtons } from "../client/pin-buttons";
+import { mergeVisits } from "../client/visit-history";
+
+const settle = () => new Promise<void>((resolve) => setTimeout(() => resolve(), 0));
+
+function fake() {
+  const live = new Map<string, string>();
+  let observer: any;
+  const release = vi.fn(async () => {});
+  let secondPage = [{ id: "b", pinnedAt: "2026-01-01" }];
+  const client: any = {
+    addHeaderButton({ workspaceId, button }: any) {
+      expect(live.has(workspaceId)).toBe(false);
+      live.set(workspaceId, button.label);
+      return { remove: () => live.delete(workspaceId) };
+    },
+    paseo: {
+      workspaces: {
+        list: vi.fn(async (options: any) =>
+          options.subscribe
+            ? { subscription: { release, subscribe: (o: any) => ((observer = o), () => {}) } }
+            : { entries: secondPage, pageInfo: { nextCursor: null } },
+        ),
+      },
+    },
+  };
+  const snapshot = (ids: string[], nextCursor: string | null) =>
+    observer.snapshot({ entries: ids.map((id) => ({ id, pinnedAt: null })), pageInfo: { nextCursor } });
+  const update = (payload: any) => observer.update({ type: "workspace_update", payload });
+  return { client, live, release, snapshot, update };
+}
+
+describe("header pin buttons", () => {
+  it("covers every page, follows updates and cleans up", async () => {
+    const host = fake();
+    const stop = startPinButtons(host.client);
+    await settle();
+    host.snapshot(["a"], "next");
+    await settle();
+    expect(Object.fromEntries(host.live)).toEqual({ a: "Pin", b: "Unpin" });
+    host.update({ kind: "upsert", workspace: { id: "a", pinnedAt: "2026-01-02" } });
+    host.update({ kind: "remove", id: "b" });
+    expect(Object.fromEntries(host.live)).toEqual({ a: "Unpin" });
+    stop();
+    expect(host.live.size).toBe(0);
+    expect(host.release).toHaveBeenCalled();
+  });
+
+  it("does not let a late page undo a newer update", async () => {
+    const host = fake();
+    startPinButtons(host.client);
+    await settle();
+    host.snapshot(["a"], "next");
+    host.update({ kind: "remove", id: "b" });
+    await settle();
+    expect([...host.live.keys()]).toEqual(["a"]);
+  });
+
+  it("drops workspaces missing from the snapshot after a reconnect", async () => {
+    const host = fake();
+    startPinButtons(host.client);
+    await settle();
+    host.snapshot(["a", "c"], null);
+    host.snapshot(["c"], null);
+    await settle();
+    expect([...host.live.keys()]).toEqual(["c"]);
+  });
+});
+
+describe("header pin button recovery", () => {
+  it.each(["subscribe", "page"])("starts over after a failed %s request", async (failure) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const host = fake();
+      const list = host.client.paseo.workspaces.list;
+      const working = list.getMockImplementation()!;
+      let fail = true;
+      list.mockImplementation(async (options: any) => {
+        if (fail && (failure === "subscribe") === !!options.subscribe) {
+          fail = false;
+          throw new Error("timeout");
+        }
+        return working(options);
+      });
+      const stop = startPinButtons(host.client);
+      await vi.advanceTimersByTimeAsync(0);
+      if (failure === "page") host.snapshot(["a"], "next");
+      await vi.advanceTimersByTimeAsync(5000);
+      host.snapshot(["a"], "next");
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...host.live.keys()].sort()).toEqual(["a", "b"]);
+      stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe("visit history", () => {
+  it("keeps every unsaved visit and the newest time", () => {
+    expect(mergeVisits({ a: 5 }, [["a", 3], ["b", 7], ["c", 8]])).toEqual({ c: 8, b: 7, a: 5 });
+  });
+
+  it("is bounded", () => {
+    const visits = Array.from({ length: 150 }, (_, i) => [`w${i}`, i] as const);
+    const merged = mergeVisits({}, visits);
+    expect(Object.keys(merged)).toHaveLength(100);
+    expect(merged.w149).toBe(149);
+    expect(merged.w0).toBeUndefined();
+  });
+});

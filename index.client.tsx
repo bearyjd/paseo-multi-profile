@@ -2,6 +2,7 @@ import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plug
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { ManageScreen } from "./client/manage";
 import { ProfileField } from "./client/new-workspace";
+import { startPinButtons } from "./client/pin-buttons";
 import { ProfileSidebarView } from "./client/sidebar-view";
 
 function ManageItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
@@ -22,10 +23,11 @@ export default function contribute(client: PluginClientContext) {
     client.addSidebarView({
       id: "by-profile",
       title: "Workspaces by profile",
-      description: "Group workspaces by profile and show one profile at a time.",
+      description: "Group workspaces by profile and filter projects by profile.",
       Component: ProfileSidebarView,
     }),
     client.addNewWorkspaceItem({ id: "profile", Component: ProfileField }),
+    startPinButtons(client),
   ];
   return () => {
     for (const remove of removers) remove();
