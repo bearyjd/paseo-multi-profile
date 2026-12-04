@@ -23,7 +23,7 @@ if [ "$head" != "$sha" ]; then
   die "the pull request head is $head, not the approved $sha: $url"
 fi
 [ "$state" != CLOSED ] || die "the pull request was closed: $url"
-[ "$state" != MERGED ] || { emit green "already merged: $url"; exit 0; }
+[ "$state" != MERGED ] || { emit green "already merged: $url" "$(jq -cn '{ci_result: "pull request already merged, checks not examined"}')"; exit 0; }
 [ "$(jq -r .mergeable <<<"$pr")" != CONFLICTING ] || die "the pull request conflicts with its base: $url"
 
 # Check runs carry status and conclusion; commit statuses carry state.
@@ -50,7 +50,8 @@ bad=$(jq -r '(.failed + .required_not_success) | unique as $u | ($u | length) as
   | ([$u[] | gsub("[[:cntrl:]]"; "?") | .[0:80]] | reduce .[] as $x ({s: "", k: 0}; if (.s | length) + ($x | length) + 2 <= 300 then {s: (if .s == "" then $x else .s + ", " + $x end), k: (.k + 1)} else . end)) as $r
   | $r.s + (if $r.k < $n then " (and \($n - $r.k) more)" else "" end)' <<<"$verdict")
 if [ -n "$bad" ]; then
-  emit red "CI did not pass on $(clip 200 "$url"): $bad. Read the log with: gh run list --commit $sha, then gh run view <id> --log-failed"
+  if [ "$(jq '.required_not_success | length' <<<"$verdict")" -gt 0 ]; then ci_result="required check failed"; else ci_result="an optional check failed"; fi
+  emit red "CI did not pass on $(clip 200 "$url"): $bad. Read the log with: gh run list --commit $sha, then gh run view <id> --log-failed" "$(jq -cn --arg r "$ci_result" '{ci_result: $r}')"
 else
-  emit green "CI passed on $(clip 200 "$url")"
+  emit green "CI passed on $(clip 200 "$url")" "$(jq -cn '{ci_result: "required check passed"}')"
 fi

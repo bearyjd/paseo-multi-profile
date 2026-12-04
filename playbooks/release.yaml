@@ -1,5 +1,5 @@
 title: Cut a release
-description: Audits what merged against the CHANGELOG, then runs release:prepare, waits for CI, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace). Known limits. Prepare re-checks main right before and after release.mjs runs but not during it, so main moving inside that short window is caught afterwards with undo instructions. A rerun adopts a leftover release pull request or pushed release branch only when it matches the requested bump, sits directly on the audited main and its package.json, package-lock.json and CHANGELOG.md equal what prepare would write from the audited files (only the release date may differ).
+description: Audits what merged against the CHANGELOG, then runs release:prepare, has a second model review the release PR while CI runs, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace). Known limits. Prepare re-checks main right before and after release.mjs runs but not during it, so main moving inside that short window is caught afterwards with undo instructions. A rerun adopts a leftover release pull request or pushed release branch only when it matches the requested bump, sits directly on the audited main and its package.json, package-lock.json and CHANGELOG.md equal what prepare would write from the audited files (only the release date may differ).
 
 inputs:
   bump:
@@ -72,11 +72,56 @@ steps:
       head_sha: { type: string }
     timeout: 10m
 
+  - id: review
+    title: Adversarial review of the release PR
+    needs: [prepare]
+    role:
+      name: change-reviewer
+      prompt: |
+        This is a release pull request, not a feature: {{ inputs.pr_url }}
+        Version: {{ inputs.version }}. Review commit {{ inputs.head_sha }}. Your scope is that one
+        commit; the role's default scope (untracked files, a missing Unreleased entry) does not apply.
+
+        Read the change with: git diff {{ inputs.head_sha }}^ {{ inputs.head_sha }}
+        (the commit against its single parent, the audited main: this stays right even if the
+        pull request is merged or main moves meanwhile). Read file contents with
+        git show {{ inputs.head_sha }}:<path>. You are in the main checkout, which is not
+        the release commit: ignore its working tree, untracked files and any test results
+        there, and do not run npm run check.
+
+        Check that the diff contains only the version bump in package.json and
+        package-lock.json (all three version fields agree) and the rolled
+        CHANGELOG.md section: the heading, date and compare links are right, the
+        entries are what merged since the last PUBLISHED release, {{ inputs.last_tag }}
+        (none means this is the first release), and nothing unrelated is included.
+        Report anything that would make the tag or release wrong.
+
+        Return `review_objections`: either the numbered objections (1. 2. ...), or exactly
+        the words No objections. It must never be blank.
+    inputs: [version, pr_url, head_sha, last_tag]
+    outputs:
+      review_objections: { type: string }
+    retries: 1
+    timeout: 30m
+
+  - id: review_check
+    title: Check the review is usable
+    needs: [review]
+    script: { run: review-check.sh }
+    inputs: [review_objections]
+    outputs:
+      review_verdict: { type: string }
+    timeout: 2m
+    on:
+      failure: { goto: review, max_loops: 2 }
+
   - id: ci
     title: Wait for CI
     needs: [prepare]
     script: { run: wait-ci.sh, poll: 1m }
     inputs: [pr_number, head_sha]
+    outputs:
+      ci_result: { type: string }
     outcomes: [green, red]
     timeout: 30m
     on:
@@ -84,9 +129,17 @@ steps:
 
   - id: merge_gate
     title: Merge the release PR?
-    needs: [ci]
+    needs: [ci, review_check]
     gate:
-      question: "CI passed on {{ steps.prepare.outputs.pr_url }} (version {{ steps.prepare.outputs.version }}). Merge it?"
+      question: |
+        {{ steps.prepare.outputs.pr_url }} (version {{ steps.prepare.outputs.version }}).
+        CI result: {{ steps.ci.outputs.ci_result }}.
+        Review: {{ steps.review_check.outputs.review_verdict }}.
+
+        Adversarial review (read it before merging):
+        {{ steps.review.outputs.review_objections }}
+
+        Choose Merge to merge it. If the CI result says the pull request was already merged, nothing is merged again: Merge only continues toward tagging.
       choices:
         merge: { label: Merge }
         stop: { label: Stop, color: danger }
