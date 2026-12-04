@@ -6,6 +6,11 @@ PR 33 was merged knowing that a fourth adversarial review (Codex, `gpt-6.2-astra
 
 None of the playbooks has had a real run yet. Everything below was reasoned from code and checked against fakes. The reviewer's claims are not verified unless a slice says it reproduced them first.
 
+## Status
+
+- S1 to S7 are implemented and merged in PR 38 (`2766160`). Its own Codex review (head `8be751d`) found 15 more objections. They are slice S8 below. A comprehensive fix of all 15 is on `fix/playbook-hardening-2`.
+- The workflow-path check planned in S6 (#12) was dropped in PR 38 because it caused three regressions of its own. The required check is matched by display name and workflow name, and the limit is stated in `ship.yaml`.
+
 ## Scope and rules
 
 - In: the 16 objections below, grouped into slices. Each slice is its own commit, tested before the next.
@@ -77,6 +82,28 @@ The order puts the tests first, because every later slice depends on trustworthy
 | 21 | The already-merged CI test passes if that branch emits `red`, because it checks a phrase and exit 0. `harness.sh:523-524`, contract test | Assert the parsed `outcome` and `outputs.ci_result` together, and add a case for each declared outcome of `ci` | Mutation: change that `emit green` to `emit red` and see the case fail |
 | 22 | A very long valid review cannot start the validator: the plugin passes the whole input as one environment variable and `E2BIG` stops the child around 128 KiB. `release.yaml:110-111` | Bound it at the source: the reviewer prompt caps the review (at most 20 objections, each at most 600 characters). State the limit in the description. The script cannot help because it never starts | Prompt text is checked by the static test; no runtime case |
 | 23 | The prompt and changelog promise exactly `No objections` but the script also accepts case, punctuation and Markdown variants. `review-check.sh:15-20`, `release.yaml:99-100`, `CHANGELOG.md:12` | Make the wording match the behaviour: "No objections (case, punctuation and Markdown are ignored)" in the prompt, description and changelog | The wording test and the existing variant cases agree |
+
+### S8. Findings of the review of PR 38 (head `8be751d`)
+
+| # | Problem | Fix |
+| --- | --- | --- |
+| 1 | `_url_repo` treats `?` and `#` as userinfo, so a push URL on another host parses as the GitHub repository. `lib.sh:197,217` | Accept exactly what `parseRepo` accepts. A differential test feeds a table of tricky URLs to both |
+| 2 | The tag gate can tag in a fork: the step gets only `version`. `release.yaml:167,178`, `release-tag.sh:6` | Pass `approved_repo` and the merge commit. Refuse a different repository, verify the merge commit, call `release.mjs tag VERSION --commit SHA` |
+| 3 | Prepare can push to a different repository than the audited one. `release-preflight.sh:9,53`, `release-prepare.sh:24,212` | Preflight outputs the repository, the prepare gate shows it, prepare refuses a change |
+| 4 | `push.followTags=true` pushes an unapproved local tag with the branch. `publish.sh:53` | `--no-follow-tags` and `-c push.followTags=false` |
+| 5 | `{"state":null}` or an unknown state reads as finished and green. `ci-lib.sh:24,32` | Fail closed: only the known success values are success, every unknown value is pending |
+| 6 | Failed check names are cut in jq before redaction. `ci-lib.sh:43` | No slicing in jq. Names go through `clip` (redact, then cut) |
+| 7 | `ssh://`, `:443`, trailing slash and upper case hosts are refused. `lib.sh:197` | Same fix as #1 |
+| 8 | An interruption after the release commit and before the push cannot resume. `release-prepare.sh:44,166,195` | Recover a local `release/vX` of the requested version: push it with `--no-follow-tags`, open the PR, adopt |
+| 9 | Recovery switches away from any clean release branch with the right parent. `release-prepare.sh:37,42,63` | Switch only from `release/v<expected version>`. The test must make the parent right so only the name can refuse |
+| 10 | `git fetch origin main` leaves a stale `origin/main`. `release-preflight.sh:11`, `release-prepare.sh:20` | Fetch `+refs/heads/main:refs/remotes/origin/main` and check the ref |
+| 11 | The local undo compares and deletes in two steps. `release-prepare.sh:209` | `git update-ref -d refs/heads/release/vX EXPECTED` |
+| 12 | A moved tag can still be installed through branch containment. `lib.sh:265,289` | When the requested ref is a tag on origin that does not peel to the SHA, refuse |
+| 13 | The ship gate does not show the repository, branch and base. `snapshot.sh:84`, `ship.yaml:117,136` | Show them above the file list |
+| 14 | `die` cuts before JSON escaping, so control characters inflate the line. `lib.sh:108` | Measure the serialized line and shrink the message to fit |
+| 15 | The harness breaks when git's path has spaces. `harness.sh:14,26`, `playbooks.test` wrappers | Quote every embedded path. A test runs git through a symlink in a directory with a space |
+
+Every row gets a failing case first and a mutation check after the fix, as in the other slices.
 
 ## Not in this plan
 
