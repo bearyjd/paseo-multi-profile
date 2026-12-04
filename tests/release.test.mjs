@@ -196,3 +196,130 @@ describe("nextVersion", () => {
     expect(isVersion("01.2.3")).toBe(false);
   });
 });
+
+describe("code fences", () => {
+  const FENCED = [
+    "## [Unreleased]",
+    "",
+    "## [1.0.0] - 2026-01-01",
+    "",
+    "- Example",
+    "```md",
+    "## Details",
+    "## [9.9.9] - 2026-02-02",
+    "[x]: https://example.test",
+    "```",
+    "- Important fix",
+    "",
+    `[Unreleased]: ${REPO}/compare/v1.0.0...HEAD`,
+    "",
+  ].join("\n");
+
+  it("keeps the whole section when an example inside a fence has a heading", () => {
+    const { body } = findSection(FENCED, "1.0.0");
+    expect(body).toContain("## Details");
+    expect(body.endsWith("- Important fix")).toBe(true);
+  });
+
+  it("does not see versions or link definitions inside a fence", () => {
+    expect(() => findSection(FENCED, "9.9.9")).toThrow(code("NO_SECTION"));
+    expect(lint(FENCED)).toEqual([]);
+  });
+
+  it("handles longer fences and tildes", () => {
+    const text = FENCED.replace("```md", "````md").replace("```\n- Important", "````\n- Important");
+    expect(findSection(text, "1.0.0").body).toContain("- Important fix");
+    const tilde = FENCED.replace("```md", "~~~md").replace("```\n- Important", "~~~\n- Important");
+    expect(findSection(tilde, "1.0.0").body).toContain("- Important fix");
+  });
+
+  it("reports a fence that is never closed", () => {
+    expect(lint(`${SKELETON}\n\`\`\`\n`)).toContain("unclosed code fence");
+  });
+
+  it("rolls a section that contains a fenced heading", () => {
+    const text = FENCED.replace("## [Unreleased]\n", "## [Unreleased]\n\n- fresh\n");
+    const rolled = rollUnreleased(text, "1.1.0", "2026-03-03", REPO);
+    expect(lint(rolled)).toEqual([]);
+    expect(findSection(rolled, "1.0.0").body).toContain("- Important fix");
+  });
+});
+
+describe("version limits", () => {
+  it.each(["9007199254740991.0.0", "0.0.9007199254740992", "1.9007199254740993.0"])(
+    "rejects %s when a component is too large to count exactly",
+    (v) => {
+      expect(isVersion(v)).toBe(v.includes("9007199254740991.0.0"));
+    },
+  );
+
+  it("refuses to bump a version it cannot increment", () => {
+    expect(() => nextVersion("0.0.9007199254740992", "patch")).toThrow(code("BAD_VERSION"));
+  });
+});
+
+describe("second review fixes: fences and versions", () => {
+  const REAL = [
+    "## [Unreleased]",
+    "",
+    "- fresh",
+    "",
+    "## [1.0.0] - 2026-01-01",
+    "",
+    "- shipped",
+    "",
+    "```md",
+    "## [1.0.9] - 2026-01-02",
+    "[Unreleased]: https://example.test/compare/v1.0.9...HEAD",
+    "```",
+    "",
+    "[Unreleased]: https://github.com/o/r/compare/v1.0.0...HEAD",
+    "[1.0.0]: https://github.com/o/r/releases/tag/v1.0.0",
+    "",
+  ].join("\n");
+
+  it("rewrites the real footer, not an example inside a fence", () => {
+    const rolled = rollUnreleased(REAL, "1.1.0", "2026-03-03", "https://github.com/o/r");
+    expect(rolled).toContain("```md\n## [1.0.9] - 2026-01-02\n[Unreleased]: https://example.test/compare/v1.0.9...HEAD\n```");
+    expect(rolled).toContain("[Unreleased]: https://github.com/o/r/compare/v1.1.0...HEAD");
+    expect(rolled).toContain("[1.1.0]: https://github.com/o/r/compare/v1.0.0...v1.1.0");
+    expect(rolled).not.toContain("v1.0.9...v1.1.0");
+    expect(lint(rolled)).toEqual([]);
+  });
+
+  it("does not let a non-breaking space close a fence", () => {
+    const text = REAL.replace("```md", "```md").replace("\n```\n\n[Unreleased]: https://github.com", "\n```\u00a0\n## [2.0.0] - 2026-04-04\n```\n\n[Unreleased]: https://github.com");
+    expect(findSection(text, "1.0.0").body).toContain("## [2.0.0]");
+    expect(() => findSection(text, "2.0.0")).toThrow(code("NO_SECTION"));
+  });
+
+  it("does not take a line of inline code for a fence", () => {
+    const text = `${SKELETON}\n\`\`\`code\`\`\`\n`;
+    expect(lint(text)).toEqual([]);
+    expect(findSection(`${text}\n## [3.0.0] - 2026-05-05\n\n- real\n`, "3.0.0").body).toBe("- real");
+  });
+
+  it.each(["patch", "minor", "major"])("refuses a %s bump whose result cannot be counted exactly", (bump) => {
+    const edge = { patch: "0.0.9007199254740991", minor: "0.9007199254740991.0", major: "9007199254740991.0.0" }[bump];
+    expect(() => nextVersion(edge, bump)).toThrow(code("BAD_VERSION"));
+  });
+
+  it("still bumps right up to the limit", () => {
+    expect(nextVersion("0.0.9007199254740990", "patch")).toBe("0.0.9007199254740991");
+  });
+});
+
+describe("third review fixes: changelog", () => {
+  it("rolls a footer whose label is written in lower case", () => {
+    const text = SKELETON.replace("[Unreleased]:", "[unreleased]:").replace("## [Unreleased]\n", "## [Unreleased]\n\n- fresh\n");
+    const rolled = rollUnreleased(text, "0.3.0", "2026-12-01", REPO);
+    expect(lint(rolled)).toEqual([]);
+    expect(rolled).toContain(`[Unreleased]: ${REPO}/compare/v0.3.0...HEAD`);
+    expect(rolled.match(/\[unreleased\]:/gi)).toHaveLength(1);
+  });
+
+  it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])("reports %s as a bad bump", (arg) => {
+    expect(() => nextVersion("0.0.9007199254740991", arg)).toThrow(code("BAD_BUMP"));
+    expect(() => nextVersion("1.2.3", arg)).toThrow(code("BAD_BUMP"));
+  });
+});

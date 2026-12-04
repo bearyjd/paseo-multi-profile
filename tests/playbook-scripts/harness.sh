@@ -602,7 +602,7 @@ git switch -q main && git -C "$T/repo" reset -q --hard origin/main && git -C "$T
 # release.mjs wants a GitHub origin URL: a wrapper reports one and leaves every other git call alone.
 realgit=$(command -v git)
 mkdir -p "$T/gitbin"
-printf '#!/usr/bin/env bash\nif [ "$*" = "remote get-url origin" ]; then echo https://github.com/o/r.git; else exec %s "$@"; fi\n' "$realgit" >"$T/gitbin/git"
+printf '#!/usr/bin/env bash\nif [ "$*" = "remote get-url origin" ] || [ "$*" = "remote get-url --push --all origin" ]; then echo https://github.com/o/r.git; else exec %s "$@"; fi\n' "$realgit" >"$T/gitbin/git"
 chmod +x "$T/gitbin/git"
 export PATH=$T/gitbin:$PATH
 # From here the fake gh refuses `pr list` and `pr create` without --repo o/r (the origin's repository), and

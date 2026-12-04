@@ -49,6 +49,25 @@ describe("listingMedia", () => {
   );
 });
 
+describe("listingMedia encoding", () => {
+  it.each([
+    ["a b.png", "a%20b.png"],
+    ["a%20b.png", "a%2520b.png"],
+    ["café.png", "caf%C3%A9.png"],
+  ])("encodes %s as %s", (name, encoded) => {
+    const [url] = listingMedia({ media: [`assets/screenshots/${name}`] }, WHERE);
+    expect(url).toBe(`https://raw.githubusercontent.com/bearyjd/paseo-multi-profile/${SHA}/assets/screenshots/${encoded}`);
+  });
+});
+
+describe("listingMedia bad names", () => {
+  it("reports a file name that cannot be encoded instead of throwing", () => {
+    expect(() => listingMedia({ media: ["assets/screenshots/\ud800.png"] }, WHERE)).toThrow(
+      new ListingError("media[0] is not a valid file name"),
+    );
+  });
+});
+
 describe("checkMediaResponse", () => {
   const url = "https://example.test/x.png";
 
