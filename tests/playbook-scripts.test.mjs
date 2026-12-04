@@ -63,29 +63,50 @@ describe.skipIf(skip)("playbook scripts", () => {
     PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES: "yes", PLAYBOOK_INPUT_BASE: "other", GH_TOKEN: "x", GITHUB_TOKEN: "x", GH_REPO: "other/x",
   });
   let before;
+  // The sentinel's own commit must not depend on the caller's git configuration: a global commit.gpgSign=true without a
+  // key (or a hook, an include, a template) would fail it before the harness starts. No global or system config, and the
+  // identity and signing given on the command line.
+  const hermetic = (env) => ({ ...cleanEnv(env), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" });
+  const makeSentinel = (dir, env) => {
+    mkdirSync(dir);
+    const run = (args) => spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, encoding: "utf8", env: hermetic(env) });
+    const steps = [["init", "-q", "-b", "main"]];
+    writeFileSync(join(dir, "keep.txt"), "keep\n");
+    steps.push(["add", "-A"], ["commit", "-qm", "sentinel"]);
+    return steps.map((args) => ({ args, result: run(args) }));
+  };
   it("have a sentinel repository for the caller-environment tests", () => {
-    mkdirSync(sentinel);
-    for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.invalid"]]) {
-      expect(git(args, sentinel).status).toBe(0);
-    }
-    writeFileSync(join(sentinel, "keep.txt"), "keep\n");
-    expect(git(["add", "-A"], sentinel).status).toBe(0);
-    expect(git(["commit", "-qm", "sentinel"], sentinel).status).toBe(0);
+    for (const { args, result } of makeSentinel(sentinel, process.env)) expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
     writeFileSync(join(sentinel, "untracked.txt"), "must survive git clean\n");
     writeFileSync(join(sentinel, "keep.txt"), "keep, edited\n");
     before = sentinelState();
     expect(before.status).toContain("untracked.txt");
+  });
+  it("make the sentinel commit although the caller's HOME has commit.gpgSign=true and gpg.program=false", () => {
+    const home = join(scratch, "hostile-home");
+    mkdirSync(home);
+    writeFileSync(join(home, ".gitconfig"), "[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = false\n[user]\n\tname = nobody\n");
+    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config") };
+    // The case is real: a plain commit with that HOME fails.
+    const probe = join(scratch, "hostile-probe");
+    mkdirSync(probe);
+    spawnSync("git", ["init", "-q"], { cwd: probe, env: cleanEnv(env) });
+    writeFileSync(join(probe, "f"), "x");
+    spawnSync("git", ["add", "-A"], { cwd: probe, env: cleanEnv(env) });
+    const plain = spawnSync("git", ["-c", "user.email=t@example.invalid", "commit", "-qm", "x"], { cwd: probe, encoding: "utf8", env: cleanEnv(env) });
+    expect(plain.status, "a plain commit with that HOME must fail, or this test proves nothing").not.toBe(0);
+    for (const { args, result } of makeSentinel(join(scratch, "sentinel-hostile"), env)) expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
   });
 
   // Unit tests of the environment building: no harness run.
   describe("the harness environment", () => {
     it("keeps what git, jq and node need and drops everything else", () => {
       const env = cleanEnv({
-        PATH: "/bin", HOME: "/h", TMPDIR: "/t", LANG: "C", LC_ALL: "C", LC_CTYPE: "C",
+        PATH: "/bin", HOME: "/h", TMPDIR: "/t", LANG: "C", LC_ALL: "C", LC_CTYPE: "C", LD_LIBRARY_PATH: "/opt/lib", DYLD_LIBRARY_PATH: "/opt/dylib",
         GIT_DIR: "/x/.git", GIT_WORK_TREE: "/x", GIT_INDEX_FILE: "/x/.git/index", GIT_OBJECT_DIRECTORY: "/o", GIT_CEILING_DIRECTORIES: "/c",
         PLAYBOOK_INPUT_BASE: "other", GH_TOKEN: "t", GH_REPO: "a/b", GITHUB_TOKEN: "t", NPM_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k",
       }, { HARNESS_RESULTS: "/r" });
-      expect(env).toEqual({ PATH: "/bin", HOME: "/h", TMPDIR: "/t", LANG: "C", LC_ALL: "C", LC_CTYPE: "C", HARNESS_RESULTS: "/r" });
+      expect(env).toEqual({ PATH: "/bin", HOME: "/h", TMPDIR: "/t", LANG: "C", LC_ALL: "C", LC_CTYPE: "C", LD_LIBRARY_PATH: "/opt/lib", DYLD_LIBRARY_PATH: "/opt/dylib", HARNESS_RESULTS: "/r" });
     });
     it("lets the extras win and never passes a GIT_ variable through the base", () => {
       expect(cleanEnv({ GIT_DIR: "/x", PATH: "/p" }, { PATH: "/q" })).toEqual({ PATH: "/q" });

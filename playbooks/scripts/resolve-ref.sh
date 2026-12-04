@@ -7,7 +7,7 @@ scripts_unchanged main strict
 # Ask origin first, then fetch: the commit is verified to exist here (fetched by id if the branch
 # moved or was force-pushed in between), so the checklist can be told it was fetched.
 resolve_ref "$ref"
-git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*' || die "fetch failed"
+git fetch --quiet --no-tags origin '+refs/heads/*:refs/remotes/origin/*' || die "fetch failed"
 git cat-file -e "$RESOLVED^{commit}" || die "commit $RESOLVED is not available after the fetch"
 outputs=$(jq -cn --arg commit "$RESOLVED" '{commit: $commit}')
 emit "" "$ref is $RESOLVED" "$outputs"

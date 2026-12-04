@@ -46,15 +46,20 @@ fi
 main_sha=$(git rev-parse HEAD)
 # The plugin keeps only the last 4000 UTF-16 units of output. Bytes are never fewer than units, so
 # the final line is kept under 3500 BYTES. clip redacts credentials in the raw text first, then cuts.
-build() {
-  local outputs
-  outputs=$(jq -cn --arg unreleased "$(or_none "$(clip "$1" "$unreleased")")" --arg last_tag "$(or_none "$last_tag")" \
+# build_outputs BUDGET: the declared outputs as compact JSON, the unreleased text clipped to BUDGET bytes.
+build_outputs() {
+  jq -cn --arg unreleased "$(or_none "$(clip "$1" "$unreleased")")" --arg last_tag "$(or_none "$last_tag")" \
     --arg main_sha "$main_sha" --arg warning "$(or_none "$(clip 300 "$warning")")" \
-    '{unreleased: $unreleased, last_tag: $last_tag, main_sha: $main_sha, tag_warning: $warning}')
-  emit "" "main is clean at $(git rev-parse --short HEAD); last published release ${last_tag:-none}" "$outputs"
+    '{unreleased: $unreleased, last_tag: $last_tag, main_sha: $main_sha, tag_warning: $warning}'
 }
-line_bytes() { printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '; }
-line=$(build 1500)
-[ "$(line_bytes "$line")" -le 3300 ] || line=$(build 500)
-[ "$(line_bytes "$line")" -le 3300 ] || line=$(build 100)
-printf '%s\n' "$line"
+# The serialized size is measured the way emit builds the line (JSON escaping can nearly double a
+# name full of quotes or backslashes), and the budget shrinks BEFORE emit, which dies when the
+# outputs alone are too long. Leaves room for the summary. emit's own refusal is the last resort.
+summary="main is clean at $(git rev-parse --short HEAD); last published release ${last_tag:-none}"
+outputs=""
+for budget in 1500 500 100 0; do
+  outputs=$(build_outputs "$budget")
+  size=$(jq -cn --argjson o "$outputs" --arg s "$summary" '{summary: $s, outputs: $o}' | LC_ALL=C wc -c | tr -d ' ')
+  [ "$size" -le 3300 ] && break
+done
+emit "" "$summary" "$outputs"

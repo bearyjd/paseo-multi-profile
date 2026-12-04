@@ -13,6 +13,10 @@ body=${PLAYBOOK_INPUT_PR_BODY:?}
 
 scripts_unchanged "$base" fork
 origin_repo
+approved_repo=${PLAYBOOK_INPUT_APPROVED_REPO:?}
+# Origin may have been repointed (for example to a fork) since the human approved: refuse then.
+[ "$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$approved_repo" | tr '[:upper:]' '[:lower:]')" ] ||
+  die "origin is now $REPO, but $approved_repo was approved; nothing was done"
 feature_branch "$base"
 branch=$BRANCH
 [ "$branch" = "$approved_branch" ] || die "now on $branch, but $approved_branch was approved; nothing was committed"

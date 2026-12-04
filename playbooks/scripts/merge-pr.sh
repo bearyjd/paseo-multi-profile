@@ -9,17 +9,21 @@ number=${PLAYBOOK_INPUT_PR_NUMBER:?}
 sha=${PLAYBOOK_INPUT_HEAD_SHA:?}
 base=${PLAYBOOK_INPUT_BASE:-main}
 required=${PLAYBOOK_INPUT_REQUIRED_CHECKS:-check}
-wpath=${PLAYBOOK_INPUT_REQUIRED_WORKFLOW_PATH:-.github/workflows/ci.yml}
+workflow=${PLAYBOOK_INPUT_REQUIRED_WORKFLOW:-CI}
 
 scripts_unchanged "$base" fork
 origin_repo
+approved_repo=${PLAYBOOK_INPUT_APPROVED_REPO:?}
+# Origin may have been repointed (for example to a fork) since the human approved: refuse then.
+[ "$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$approved_repo" | tr '[:upper:]' '[:lower:]')" ] ||
+  die "origin is now $REPO, but $approved_repo was approved; not merging"
 view() { gh pr view "$number" --repo "$REPO" --json state,baseRefName,headRefOid,mergeCommit,url,statusCheckRollup; }
 pr=$(view) || die "gh pr view failed"
 [ "$(jq -r .headRefOid <<<"$pr")" = "$sha" ] || die "the head moved past the approved $sha; not merging"
 [ "$(jq -r .baseRefName <<<"$pr")" = "$base" ] || die "the pull request targets $(jq -r .baseRefName <<<"$pr") (state $(jq -r .state <<<"$pr")), not the approved $base; not merging"
 if [ "$(jq -r .state <<<"$pr")" != MERGED ]; then
   # The saved CI result may be stale (a rerun of the required check can fail on the same commit): look again now.
-  ci_eval "$pr" "$required" "$wpath"
+  ci_eval "$pr" "$required" "$workflow"
   [ "$CI_STATE" = green ] || die "the required check is not green now ($CI_STATE: $CI_DETAIL); not merging"
   run_redacted gh pr merge "$number" --repo "$REPO" --merge --match-head-commit "$sha" || die "gh pr merge failed"
   pr=$(view) || die "merge sent, but gh pr view failed"

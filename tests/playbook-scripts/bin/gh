@@ -36,10 +36,6 @@ case "$1 $2" in
     # A merge that retargets the PR on the way (the file is set by the test).
     if [ -f "$FAKE/merge-retargets" ]; then jq '.baseRefName = "dev"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"; fi ;;
   "run list") out runs.json ;;
-  "api repos/o/r/actions/runs/"*)
-    # A workflow run: path and head commit as the script's --jq prints them (tab separated), from $FAKE/runinfo/<id>.
-    [ -f "$FAKE/runinfo/${2##*/}" ] || { echo "gh: HTTP 404 $*" >&2; exit 1; }
-    cat "$FAKE/runinfo/${2##*/}" ;;
   "api --paginate")
     # The published releases as the REST API lists them (releases.json holds them as gh release list does).
     if [ -f "$FAKE/release_error" ]; then cat "$FAKE/release_error" >&2; exit 1; fi

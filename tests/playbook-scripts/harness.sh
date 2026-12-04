@@ -105,15 +105,47 @@ orp() { # orp <origin url> [VAR=value...]: prints REPO, or the failure
   rm -rf "$T/orp" && "$REALGIT" init -q "$T/orp" && "$REALGIT" -C "$T/orp" remote add origin "$url"
   (cd "$T/orp" && env PATH="$T/realgit:$PATH" "$@" bash -c '. "$1"; origin_repo; echo "REPO=$REPO"' _ "$SC/lib.sh" 2>&1)
 }
+orp_push() { # orp_push <fetch url> <push url>... [-- VAR=value...]: the same with one or more push URLs set
+  local url=$1; shift
+  rm -rf "$T/orp" && "$REALGIT" init -q "$T/orp" && "$REALGIT" -C "$T/orp" remote add origin "$url"
+  local first=1
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    if [ "$first" = 1 ]; then "$REALGIT" -C "$T/orp" remote set-url --push origin "$1"; first=0; else "$REALGIT" -C "$T/orp" remote set-url --add --push origin "$1"; fi
+    shift
+  done
+  [ "${1:-}" != -- ] || shift
+  (cd "$T/orp" && env PATH="$T/realgit:$PATH" "$@" bash -c '. "$1"; origin_repo; echo "REPO=$REPO"' _ "$SC/lib.sh" 2>&1)
+}
 for url in https://github.com/o/r.git https://github.com/o/r git@github.com:o/r.git git@github.com:o/r; do
   out=$(orp "$url"); check "origin_repo reads o/r from $(printf '%s' "$url" | sed 's#//[^/@]*@#//***@#')" '[ "$out" = REPO=o/r ]'
 done
+# The release helper (scripts/lib/release-core.mjs parseRepo) takes userinfo in the URL: the checks must agree with it,
+# and never print what is in front of the @.
+out=$(orp https://git@github.com/o/r.git)
+check "origin_repo accepts https://git@github.com/o/r.git like the release helper (userinfo)" '[ "$out" = REPO=o/r ]'
+out=$(orp https://user:tok3nabc@github.com/o/r)
+check "origin_repo accepts a URL with user and password and never prints them" '[ "$out" = REPO=o/r ] && ! grep -q tok3nabc <<<"$out"'
+out=$(orp https://user:tok3nxyz@gitlab.com/o/r) && st=0 || st=$?
+check "origin_repo dies for a foreign host and does not print the credential in its URL" '[ "$st" != 0 ] && ! grep -q "^REPO=" <<<"$out" && ! grep -q tok3nxyz <<<"$out"'
 out=$(orp /tmp/some/path.git) && st=0 || st=$?
 check "origin_repo dies for an origin it cannot parse" '[ "$st" != 0 ] && ! grep -q "^REPO=" <<<"$out"'
 out=$(orp https://github.com/o/r.git GH_REPO=other/x) && st=0 || st=$?
 check "origin_repo refuses a GH_REPO naming another repository" '[ "$st" != 0 ] && grep -q "GH_REPO" <<<"$out" && ! grep -q "^REPO=" <<<"$out"'
 out=$(orp https://github.com/o/r.git GH_REPO=o/r)
 check "origin_repo accepts a GH_REPO that names the origin" '[ "$out" = REPO=o/r ]'
+out=$(orp https://github.com/o/r.git GH_REPO=O/R) && st=0 || st=$?
+check "origin_repo compares GH_REPO case-insensitively (GH_REPO=O/R, origin o/r)" '[ "$st" = 0 ] && grep -qix "REPO=o/r" <<<"$out"'
+out=$(orp https://github.com/O/R.git GH_REPO=o/r) && st=0 || st=$?
+check "origin_repo compares case-insensitively the other way (origin O/R, GH_REPO=o/r)" '[ "$st" = 0 ] && grep -qix "REPO=o/r" <<<"$out"'
+# Fetch and push URLs may differ: every push URL must name the same repository, or the step dies without printing a URL.
+out=$(orp_push https://github.com/o/r.git https://pushuser:pu5hs3cret@github.com/evil/fork.git) && st=0 || st=$?
+check "origin_repo refuses a push URL that names another repository and prints no credential" '[ "$st" != 0 ] && ! grep -q "^REPO=" <<<"$out" && ! grep -q pu5hs3cret <<<"$out"'
+out=$(orp_push https://github.com/o/r.git git@github.com:o/r.git) && st=0 || st=$?
+check "origin_repo accepts a push URL of the same repository in another form" '[ "$st" = 0 ] && [ "$out" = REPO=o/r ]'
+out=$(orp_push https://github.com/o/r.git git@github.com:o/r.git https://u:an0therS3c@github.com/evil/fork.git) && st=0 || st=$?
+check "origin_repo checks EVERY push URL (the second one names another repository)" '[ "$st" != 0 ] && ! grep -q "^REPO=" <<<"$out" && ! grep -q an0therS3c <<<"$out"'
+out=$(orp_push https://github.com/o/r.git https://gitlab.com/o/r.git) && st=0 || st=$?
+check "origin_repo refuses a push URL it cannot read owner/repo from" '[ "$st" != 0 ] && ! grep -q "^REPO=" <<<"$out"'
 
 # The fake gh itself: a call without --repo o/r fails (so a script that forgets it fails its cases).
 check "the fake gh fails a call without --repo" '! gh pr view 7 >/dev/null 2>&1 && ! gh pr view 7 --repo other/x >/dev/null 2>&1 && gh auth status >/dev/null 2>&1'
@@ -158,7 +190,7 @@ mkdir gone && for n in $(seq 1 150); do echo x >"gone/transient-file-with-a-long
 git add -A && git commit -qm "temporary files" && git rm -rq gone && git commit -qm "drop temporary files"
 for n in $(seq 1 40); do git commit -q --allow-empty -m "commit $n with a subject long enough to take some room in the list of commits"; done
 expect "snapshot with a huge change stays under the limit" 0 '"tree"' snapshot.sh $B
-check "the huge snapshot survives the plugin keeping 4000 UTF-16 units" 'survives tree files commits commit_count extra_files approved_branch approved_head'
+check "the huge snapshot survives the plugin keeping 4000 UTF-16 units" 'survives tree files commits commit_count extra_files approved_branch approved_head approved_repo'
 check "the huge snapshot counts every commit" '[ "$(jq -r .outputs.commit_count <<<"$last")" = 43 ]'
 check "the clipped commit list ends with how many commits are not shown" 'c=$(jv .outputs.commits) && n=$(wc -l <<<"$c") && tail=$(tail -n 1 <<<"$c") && [[ "$tail" =~ ^\.\.\.\ and\ ([0-9]+)\ more\ commit ]] && [ $((n - 1 + BASH_REMATCH[1])) = 43 ]'
 check "the huge file list is clipped" 'f=$(jv .outputs.files) && [ "$(bytes "$f")" -le 1600 ] && grep -q "more bytes omitted" <<<"$f"'
@@ -169,10 +201,24 @@ for n in $(seq 1 40); do echo x >"emoji-$n-😀😀😀😀😀😀😀😀😀�
 git add -A && git commit -qm "many emoji files"
 for n in 1 2 3 4 5 6; do git commit -q --allow-empty -m "commit $n 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"; done
 expect "snapshot with emoji file names and commit subjects" 0 '"tree"' snapshot.sh $B
-check "the emoji snapshot survives the plugin keeping 4000 UTF-16 units" 'survives tree files commits commit_count extra_files approved_branch approved_head'
+check "the emoji snapshot survives the plugin keeping 4000 UTF-16 units" 'survives tree files commits commit_count extra_files approved_branch approved_head approved_repo'
 check "the emoji result line is under 3500 bytes" '[ "$(bytes "$last")" -lt 3500 ]'
 check "survives counts UTF-16 units like the plugin, not bytes (1500 emoji are 3000 units and 6000 bytes: kept)" 'printf "{\"outputs\":{\"a\":\"%s\"}}\n" "$(printf "😀%.0s" $(seq 1 1500))" | node "$HERE/survives.mjs" a'
 check "survives refuses a result whose opening brace the plugin would cut" '! { printf "{\"outputs\":{\"a\":\"%s\"}}\n" "$(printf "😀%.0s" $(seq 1 2100))"; } | node "$HERE/survives.mjs" a'
+# File names and commit subjects made of backslashes and double quotes: JSON escaping nearly doubles them, so the clipped
+# fields no longer fit although their budgets alone would. The script must measure the serialized final line and shrink
+# the budgets BEFORE it calls emit (which dies when the declared outputs alone are too long).
+git switch -q -C feat/bsq origin/main
+mkdir bsq && bsn=$(printf '\\"%.0s' $(seq 1 14))
+for n in $(seq 1 400); do echo x >"bsq/$bsn-$n.txt"; done
+git add -A && git commit -qm "many names of quotes and backslashes"
+mkdir hid && for n in $(seq 1 100); do echo x >"hid/$bsn-h$n.txt"; done
+git add -A && git commit -qm "temporary quoted names" && git rm -rq hid && git commit -qm "drop them"
+for n in $(seq 1 30); do git commit -q --allow-empty -m "commit $n \"quoted\" \\\\ backslashed $(printf '\\"%.0s' $(seq 1 20)) subject"; done
+check "those names do hold backslashes and quotes and are many (the case is real)" '[ "$(git ls-files bsq | wc -l)" = 400 ] && [ "${#bsn}" = 28 ] && [ "$(tr -cd "\\\\" <<<"$bsn" | wc -c)" = 14 ]'
+expect "snapshot with 400 file names of backslashes and quotes plus a full commit list" 0 '"tree"' snapshot.sh $B
+check "that result survives the plugin keeping 4000 UTF-16 units" 'survives tree files commits commit_count extra_files approved_branch approved_head approved_repo'
+check "that line parses, is under 3500 bytes and kept a non-empty files list and commit list" '[ "$(bytes "$last")" -lt 3500 ] && jq -e ".outputs.tree" <<<"$last" >/dev/null && jv .outputs.files >/dev/null && jv .outputs.commits >/dev/null'
 # Long commit subjects: each line is clipped, none is dropped silently while the rest fit.
 git switch -q -C feat/long origin/main
 for n in 1 2 3; do echo "$n" >"l$n.txt" && git add -A && git commit -qm "commit $n $(printf 'very-long-subject-%.0s' $(seq 1 30))"; done
@@ -226,7 +272,7 @@ rm -r 'dq"d' 'a"b.pem'
 mkdir $'dir\twith tab' && echo '{}' >$'dir\twith tab/credentials.json' && echo n >note-q.txt && git add -A && git commit -qm "tab dir" && git rm -rq $'dir\twith tab' && git commit -qm "remove tab dir"
 expect "snapshot refuses a tab path that a later commit deleted" 1 "contains a tab or a newline" snapshot.sh $B
 git switch -q feat/s 2>/dev/null; git -C "$T/repo" branch -q -D feat/q; git -C "$T/repo" clean -fdq
-git switch -q feat/s && git -C "$T/repo" branch -q -D feat/e feat/m feat/big feat/long feat/emoji side && git -C "$T/repo" clean -fdq
+git switch -q feat/s && git -C "$T/repo" branch -q -D feat/e feat/m feat/big feat/long feat/emoji feat/bsq side && git -C "$T/repo" clean -fdq
 
 # Guard on the playbooks' own files, and what it fetches.
 git -C "$T/seed" push -q "$T/origin.git" main:side-branch
@@ -274,14 +320,16 @@ expect "preflight allows changed scripts when told to" 0 "0 commit" ship-preflig
 git -C "$T/repo" checkout -q -- playbooks/scripts/lib.sh
 echo s=1 >.env; expect "snapshot refuses .env in the tree" 1 "look like secrets" snapshot.sh $B; rm .env
 expect "snapshot ok" 0 "note.txt" snapshot.sh $B
-tree=$(jq -r .outputs.tree <<<"$last"); abranch=$(jq -r .outputs.approved_branch <<<"$last"); ahead=$(jq -r .outputs.approved_head <<<"$last")
+tree=$(jq -r .outputs.tree <<<"$last"); abranch=$(jq -r .outputs.approved_branch <<<"$last"); ahead=$(jq -r .outputs.approved_head <<<"$last"); arepo=$(jq -r .outputs.approved_repo <<<"$last")
+check "snapshot records the repository of origin (approved_repo) for publish and merge to compare with" '[ "$arepo" = o/r ]'
 check "snapshot left the index alone" '[ -z "$(git diff --cached --name-only)" ]'
 check "snapshot recorded branch and head" '[ "$abranch" = feat/x ] && [ "$ahead" = "$(git rev-parse HEAD)" ]'
-P=($B PLAYBOOK_INPUT_TREE="$tree" PLAYBOOK_INPUT_APPROVED_BRANCH="$abranch" PLAYBOOK_INPUT_APPROVED_HEAD="$ahead" PLAYBOOK_INPUT_PR_TITLE="Add note" PLAYBOOK_INPUT_COMMIT_MESSAGE="Add note" "PLAYBOOK_INPUT_PR_BODY=line1
+P=($B PLAYBOOK_INPUT_APPROVED_REPO="$arepo" PLAYBOOK_INPUT_TREE="$tree" PLAYBOOK_INPUT_APPROVED_BRANCH="$abranch" PLAYBOOK_INPUT_APPROVED_HEAD="$ahead" PLAYBOOK_INPUT_PR_TITLE="Add note" PLAYBOOK_INPUT_COMMIT_MESSAGE="Add note" "PLAYBOOK_INPUT_PR_BODY=line1
 line2")
 echo sneaky >extra.txt; expect "publish refuses a changed tree" 1 "changed since approval" publish.sh "${P[@]}"; rm extra.txt
 git switch -q -c other; expect "publish refuses another branch" 1 "was approved" publish.sh "${P[@]}"; git switch -q feat/x; git -C "$T/repo" branch -q -D other
 git commit -q --allow-empty -m moved; expect "publish refuses a moved head" 1 "moved since approval" publish.sh "${P[@]}"; git -C "$T/repo" reset -q --soft "$ahead"
+expect "publish refuses when origin is another repository than the approved one (a fork)" 1 "other/x" publish.sh "${P[@]}" PLAYBOOK_INPUT_APPROVED_REPO=other/x
 check "nothing committed after refusals" '[ "$(git rev-list --count origin/main..HEAD)" = 0 ]'
 expect "publish ok" 0 '"pr_number":7' publish.sh "${P[@]}"
 sha=$(jq -r .outputs.head_sha <<<"$last")
@@ -308,7 +356,7 @@ expect "snapshot of a second branch" 0 "y.txt" snapshot.sh $B
 ytree=$(jq -r .outputs.tree <<<"$last"); yhead=$(jq -r .outputs.approved_head <<<"$last")
 # Leading blank lines, a run of blank lines and trailing blanks: git commit -F stores it normalised.
 ymsg=$'\n\nAdd y\n\n\nBody line  \n\n'
-PY=($B PLAYBOOK_INPUT_TREE="$ytree" PLAYBOOK_INPUT_APPROVED_BRANCH=feat/y PLAYBOOK_INPUT_APPROVED_HEAD="$yhead" PLAYBOOK_INPUT_PR_TITLE="Add y" "PLAYBOOK_INPUT_COMMIT_MESSAGE=$ymsg" PLAYBOOK_INPUT_PR_BODY=b)
+PY=($B PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_TREE="$ytree" PLAYBOOK_INPUT_APPROVED_BRANCH=feat/y PLAYBOOK_INPUT_APPROVED_HEAD="$yhead" PLAYBOOK_INPUT_PR_TITLE="Add y" "PLAYBOOK_INPUT_COMMIT_MESSAGE=$ymsg" PLAYBOOK_INPUT_PR_BODY=b)
 touch "$FAKE/advance"
 expect "publish pushes the verified commit although the branch moved before the push" 0 '"pr_number":7' publish.sh "${PY[@]}" PATH="$T/pushrace:$PATH"
 ysha=$(jq -r .outputs.head_sha <<<"$last")
@@ -323,18 +371,13 @@ check "that refusal pushed nothing" '[ "$(git ls-remote origin refs/heads/feat/y
 git switch -q feat/x && git -C "$T/repo" branch -q -D feat/y && git push -q origin :refs/heads/feat/y
 cp "$FAKE/prs.one" "$FAKE/prs.json"
 
-C=(PLAYBOOK_INPUT_PR_NUMBER=7 PLAYBOOK_INPUT_HEAD_SHA="$sha" $B)
+C=(PLAYBOOK_INPUT_PR_NUMBER=7 PLAYBOOK_INPUT_HEAD_SHA="$sha" PLAYBOOK_INPUT_APPROVED_REPO=o/r $B)
 view() { jq -n --arg sha "${3:-$sha}" --argjson roll "$1" --arg m "${2:-MERGEABLE}" --arg base "${4:-main}" \
   '{state: "OPEN", baseRefName: $base, headRefOid: $sha, mergeable: $m, url: "U", statusCheckRollup: $roll, mergeCommit: null}' >"$FAKE/view.json"; }
-# A check run names the workflow run behind it in its details URL; the fake gh knows each run's workflow path and
-# head: CI = run 101 (.github/workflows/ci.yml), Other = 102 (other.yml), Stale = 103 (ci.yml, but of another commit).
-mkdir -p "$FAKE/runinfo"
-printf '.github/workflows/ci.yml\t%s\n' "$sha" >"$FAKE/runinfo/101"
-printf '.github/workflows/other.yml\t%s\n' "$sha" >"$FAKE/runinfo/102"
-printf '.github/workflows/ci.yml\t%s\n' "$(git rev-parse origin/main)" >"$FAKE/runinfo/103"
-cr() {
-  local id=104; case "$2" in CI) id=101 ;; Other) id=102 ;; Stale) id=103 ;; esac
-  jq -cn --arg n "$1" --arg w "$2" --arg s "$3" --arg c "$4" --arg u "https://github.com/o/r/actions/runs/$id/job/1" \
+# A check run as the rollup lists it: display name, workflowName, status, conclusion and a details URL (default: a
+# check-run page; an external scanner has a URL of its own). The scripts match a check by name AND workflowName and make no gh api call.
+cr() { # cr <name> <workflowName> <status> <conclusion> [details url]
+  jq -cn --arg n "$1" --arg w "$2" --arg s "$3" --arg c "$4" --arg u "${5:-https://github.com/o/r/runs/101}" \
     '{__typename: "CheckRun", name: $n, workflowName: $w, status: $s, conclusion: $c, detailsUrl: $u}'
 }
 ok=$(cr check CI COMPLETED SUCCESS)
@@ -366,10 +409,24 @@ view '[{"__typename":"StatusContext","context":"check","state":"PENDING"}]'; exp
 view '[{"__typename":"StatusContext","context":"check","state":"ERROR"}]'; expect "ci: an errored commit status named check is not the CI job either" 75 "waiting for required check" wait-ci.sh "${C[@]}"
 view "[$ok,{\"__typename\":\"StatusContext\",\"context\":\"deploy\",\"state\":\"ERROR\"}]"; HARNESS_OC=red expect "ci: an errored commit status of another context is red" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
 view '[{"__typename":"StatusContext","context":"check","state":"SUCCESS"}]'; expect "ci: a commit status named check is not the CI job" 75 "waiting for required check" wait-ci.sh "${C[@]}"
-view "[$(cr check Stale COMPLETED SUCCESS)]"; expect "ci: a check run of a workflow run for another commit is not green" 75 "waiting for required check" wait-ci.sh "${C[@]}"
 view "[$(cr check Other COMPLETED SUCCESS)]"; expect "ci: a check run of another workflow is not green" 75 "waiting for required check" wait-ci.sh "${C[@]}"
-view "[$(cr check Other COMPLETED SUCCESS)]"; HARNESS_OC=green expect "ci: the required workflow can be changed" 0 '"outcome":"green"' wait-ci.sh "${C[@]}" PLAYBOOK_INPUT_REQUIRED_WORKFLOW_PATH=.github/workflows/other.yml
-view "[$ok]"; HARNESS_OC=green expect "ci: the required check of the required workflow is green" 0 '"outcome":"green"' wait-ci.sh "${C[@]}"
+# EVERY entry of the rollup counts: an external check (a scanner whose details URL is not a workflow run) that fails or
+# is still running is not dropped, and an entry of a shape nobody knows is never green.
+ext=https://scanner.example.com/scan/9
+view "[$ok,$(cr security-scan "" COMPLETED FAILURE "$ext")]"; HARNESS_OC=red expect "ci: a failing check run whose details URL is not an Actions run keeps CI red" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
+check "that red line names the external check" 'grep -q security-scan <<<"$last"'
+view "[$ok,$(cr security-scan "" IN_PROGRESS "" "$ext")]"; expect "ci: a running check run whose details URL is not an Actions run keeps CI pending" 75 "still running" wait-ci.sh "${C[@]}"
+view "[$ok,$(cr security-scan "" COMPLETED FAILURE "")]"; HARNESS_OC=red expect "ci: a failing check run without any details URL keeps CI red" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
+view "[$(cr check "" COMPLETED SUCCESS "$ext")]"; expect "ci: a same-named check of another provider is not the CI job" 75 "waiting for required check" wait-ci.sh "${C[@]}"
+view "[$ok,$(cr security-scan "" COMPLETED FAILURE "$ext")]"; expect "merge refuses while an external check is red" 1 "not green now" merge-pr.sh "${C[@]}"
+for odd in '"surprise"' '42' 'null' '{}' '{"name":"mystery"}' '{"__typename":"NewKind","name":"x","detailsUrl":"https://x.example"}' '[]'; do
+  view "[$ok,$odd]"; expect "ci: an entry of unknown shape ($odd) next to a green required check is not green" 75 "still running" wait-ci.sh "${C[@]}"
+  view "[$ok,$odd]"; expect "merge refuses an entry of unknown shape ($odd) next to a green required check" 1 "not green now" merge-pr.sh "${C[@]}"
+done
+view '["surprise"]'; expect "ci: nothing but an entry of unknown shape is not green either" 75 "still running" wait-ci.sh "${C[@]}"
+view "[$ok]"; jq 'del(.statusCheckRollup)' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"; expect "ci: a pull request without any rollup is not green" 75 "waiting for required check" wait-ci.sh "${C[@]}"
+check "the CI cases made no gh api call (the check is matched by display names, no workflow lookup)" '! grep -q "^gh api" "$FAKE/log"'
+view "[$ok]"; HARNESS_OC=green expect "ci: the required check of the CI workflow is green" 0 '"outcome":"green"' wait-ci.sh "${C[@]}"
 view "[$ok,$(cr lint CI COMPLETED SKIPPED)]"; HARNESS_OC=green expect "ci: green, an optional check may be skipped" 0 '"outcome":"green"' wait-ci.sh "${C[@]}"
 view "[$ok]" CONFLICTING; expect "ci: conflict" 1 "conflicts" wait-ci.sh "${C[@]}"
 view "[$ok]" MERGEABLE "$(git rev-parse origin/main)"; expect "ci: an older head is GitHub lag, wait" 75 "older head" wait-ci.sh "${C[@]}"
@@ -377,7 +434,7 @@ unrelated=$(git commit-tree "$(git rev-parse 'HEAD^{tree}')" -m unrelated)
 view "[$ok]" MERGEABLE "$unrelated"; expect "ci: a head that is not ours" 1 "not the approved" wait-ci.sh "${C[@]}"
 view "[$ok]" MERGEABLE "$sha" dev; expect "ci: retargeted" 1 "now targets dev" wait-ci.sh "${C[@]}"
 view "[$ok]" MERGEABLE "$sha" dev; expect "merge refuses a retargeted PR" 1 "targets dev" merge-pr.sh "${C[@]}"
-view "[$ok]"; expect "merge refuses a moved head" 1 "moved past" merge-pr.sh PLAYBOOK_INPUT_PR_NUMBER=7 PLAYBOOK_INPUT_HEAD_SHA=deadbeef $B
+view "[$ok]"; expect "merge refuses a moved head" 1 "moved past" merge-pr.sh PLAYBOOK_INPUT_PR_NUMBER=7 PLAYBOOK_INPUT_HEAD_SHA=deadbeef PLAYBOOK_INPUT_APPROVED_REPO=o/r $B
 view "[$ok]" MERGEABLE "$sha" dev; jq '.state = "MERGED"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
 expect "merge does not report an already merged PR of another base" 1 "not the approved main" merge-pr.sh "${C[@]}"
 view "[$ok]"
@@ -391,8 +448,12 @@ view "[$(cr check CI COMPLETED FAILURE)]"; expect "merge looks at CI again and r
 view "[$(cr check Other COMPLETED SUCCESS)]"; expect "merge refuses a green check of another workflow" 1 "not green now" merge-pr.sh "${C[@]}"
 check "those refusals did not merge" '[ "$(grep -c "^gh pr merge" "$FAKE/log" || true)" = "$merges" ]'
 view "[$ok]"
+merges=$(grep -c "^gh pr merge" "$FAKE/log" || true)
+expect "merge refuses when origin is another repository than the approved one (a fork)" 1 "other/x" merge-pr.sh "${C[@]}" PLAYBOOK_INPUT_APPROVED_REPO=other/x
+check "that refusal did not merge" '[ "$(grep -c "^gh pr merge" "$FAKE/log" || true)" = "$merges" ]'
 expect "merge ok" 0 '"merge_commit":"abc"' merge-pr.sh "${C[@]}"
 expect "merge rerun" 0 '"merge_commit":"abc"' merge-pr.sh "${C[@]}"
+expect "merge compares the approved repository case-insensitively" 0 '"merge_commit":"abc"' merge-pr.sh "${C[@]}" PLAYBOOK_INPUT_APPROVED_REPO=O/R
 # GH_REPO must not send a gate's CI or merge to another repository (a fork with the same numbered PR).
 view "[$ok]"
 expect "ci refuses a GH_REPO naming another repository" 1 "GH_REPO" wait-ci.sh "${C[@]}" GH_REPO=other/x
@@ -442,7 +503,39 @@ git tag -d tagonly >/dev/null; git update-ref -d refs/remotes/origin/tag-only-br
 check "no branch of origin holds that commit, only the tag" '[ -z "$(git ls-remote --heads origin | grep "$tsha")" ] && git ls-remote --tags origin tagonly | grep -q "refs/tags/tagonly"'
 expect "resolve accepts an annotated tag on a commit no branch contains" 0 "$tsha" resolve-ref.sh PLAYBOOK_INPUT_REF=tagonly
 expect "resolve refuses the raw commit id of that commit (no branch contains it)" 1 "not on origin, push it first" resolve-ref.sh PLAYBOOK_INPUT_REF="$tsha"
+# The approved test installs: resolve-ref's output (the raw commit) goes to the install step together with the ref that was
+# requested, and both scripts apply one rule: a tag on origin that still resolves to exactly that commit is enough.
+reset_p
+expect "resolve the tag-only commit again for the install step" 0 "$tsha" resolve-ref.sh PLAYBOOK_INPUT_REF=tagonly
+resolved=$(jq -r .outputs.commit <<<"$last")
+expect "install accepts the resolved commit of a tag-only tag when told the requested ref was that tag" 0 "\"installed_commit\":\"$tsha\"" install-plugin.sh PLAYBOOK_INPUT_REF="$resolved" PLAYBOOK_INPUT_REQUESTED_REF=tagonly $I
+check "the plugin now runs the tag-only commit" '[ "$(jq -r ".[0].commit" "$FAKE/plugins.json")" = "$tsha" ]'
+reset_p; : >"$FAKE/log"
+expect "install still refuses the raw commit id of a commit no branch contains (no requested ref)" 1 "not on origin, push it first" install-plugin.sh PLAYBOOK_INPUT_REF="$tsha" $I
+expect "install still refuses it when the requested ref is that raw commit id" 1 "not on origin, push it first" install-plugin.sh PLAYBOOK_INPUT_REF="$tsha" PLAYBOOK_INPUT_REQUESTED_REF="$tsha" $I
+expect "install refuses it when the requested ref is a branch name (only a tag lets it through)" 1 "not on origin, push it first" install-plugin.sh PLAYBOOK_INPUT_REF="$tsha" PLAYBOOK_INPUT_REQUESTED_REF=feat/x $I
+expect "install refuses a requested tag that does not exist on origin" 1 "not on origin, push it first" install-plugin.sh PLAYBOOK_INPUT_REF="$tsha" PLAYBOOK_INPUT_REQUESTED_REF=no-such-tag $I
+# Another commit no branch holds, made and pushed to a throwaway branch that is then deleted (only a local copy is left).
+tsha2=$(git commit-tree "$(git rev-parse 'HEAD^{tree}')" -p HEAD -m "a second commit nothing holds")
+git push -q origin "$tsha2:refs/heads/tag-two-branch" && git push -q origin :refs/heads/tag-two-branch; git update-ref -d refs/remotes/origin/tag-two-branch 2>/dev/null
+expect "install refuses another commit when the requested tag points at the first one" 1 "not on origin, push it first" install-plugin.sh PLAYBOOK_INPUT_REF="$tsha2" PLAYBOOK_INPUT_REQUESTED_REF=tagonly $I
+# The tag moved to another commit between the resolve and the install: the old commit is no longer what the tag names.
+git tag -a -f tagonly -m moved "$tsha2" >/dev/null && git push -q -f origin refs/tags/tagonly && git tag -d tagonly >/dev/null
+expect "install refuses the resolved commit when the tag moved to another commit meanwhile" 1 "not on origin, push it first" install-plugin.sh PLAYBOOK_INPUT_REF="$tsha" PLAYBOOK_INPUT_REQUESTED_REF=tagonly $I
+check "those refusals changed nothing in paseo" '! grep -q "^paseo plugin \(update\|install\)" "$FAKE/log" && [ "$(jq -r ".[0].commit" "$FAKE/plugins.json")" = old ]'
+expect "install accepts the commit the moved tag names now" 0 "\"installed_commit\":\"$tsha2\"" install-plugin.sh PLAYBOOK_INPUT_REF="$tsha2" PLAYBOOK_INPUT_REQUESTED_REF=tagonly $I
 git push -q origin ":refs/tags/tagonly"
+reset_p
+# A tag name used, deleted on origin and used again in a form that git cannot store next to the old private ref
+# (build, then build/next): both must resolve on the same checkout.
+git tag build origin/main && git push -q origin refs/tags/build && git tag -d build >/dev/null
+expect "resolve the tag build" 0 "$(git rev-parse origin/main)" resolve-ref.sh PLAYBOOK_INPUT_REF=build
+git push -q origin ":refs/tags/build"
+git tag build/next origin/main && git push -q origin refs/tags/build/next && git tag -d build/next >/dev/null
+expect "resolve the tag build/next after build was deleted on origin" 0 "$(git rev-parse origin/main)" resolve-ref.sh PLAYBOOK_INPUT_REF=build/next
+expect "install the tag build/next on the same checkout too" 0 "$(git rev-parse origin/main)" install-plugin.sh PLAYBOOK_INPUT_REF=build/next $I
+git push -q origin ":refs/tags/build/next"
+reset_p
 echo "# edit" >>playbooks/scripts/lib.sh
 expect "resolve refuses changed scripts" 1 "differ from origin/main" resolve-ref.sh PLAYBOOK_INPUT_REF=feat/x
 expect "install refuses changed scripts" 1 "differ from origin/main" install-plugin.sh PLAYBOOK_INPUT_REF="$sha" $I
@@ -465,6 +558,19 @@ check "that message shows the third commit paseo plugin ls reports" 'grep -q "$t
 check "that message does not claim the plugin is on the test commit" '! grep -qi "still on the test commit\|is on the test commit\|is still on" <<<"$msg"'
 check "that message puts the check with paseo plugin ls before the update command" 'pre=${msg%%paseo plugin update x-dev*}; [ "$pre" != "$msg" ] && [[ "$pre" == *"check with paseo plugin ls that x-dev still runs $sha"* ]]'
 check "paseo was only read (plugin ls), never updated or installed" 'grep -q "^paseo plugin ls" "$FAKE/log" && ! grep -q "^paseo plugin \(update\|install\)" "$FAKE/log"'
+# Only the entry of this plugin is shown: thirty other plugins ahead of it in the listing (it sits below line 20 of the whole
+# listing) are not copied into the run history, and a credential in its remote is hidden before anything is cut.
+jq --arg c "$third" '[range(0; 30) | {id: "unrelated-plugin-\(.)", remote: "https://u:l1stcr3d@example.invalid/x.git", commit: "ffff", status: "running"}] + [.[0] | .commit = $c | .remote = "https://user:entrycr3d@github.com/o/r.git"]' "$FAKE/plugins.keep" >"$FAKE/plugins.json"
+expect "restore refused by the guard shows this plugin's entry although thirty other plugins come first" 1 "MAY still run the test commit $sha" install-plugin.sh PLAYBOOK_INPUT_REF=main PLAYBOOK_INPUT_EXPECT_COMMIT="$sha" $I
+msg="$lastout $(cat "$FAKE/err")"
+check "that message shows the third commit of this plugin although it is below line 20 of the listing" 'grep -q "$third" <<<"$msg"'
+check "that message copies no other plugin of the daemon into the run history" '! grep -q "unrelated-plugin" <<<"$msg" && ! grep -q l1stcr3d <<<"$msg"'
+check "that message hides the credential in this plugin's remote" '! grep -q entrycr3d <<<"$msg"'
+echo "Error: cannot reach the daemon at https://admin:d43m0ncr3d@127.0.0.1:6767" >"$FAKE/ls_fail"
+expect "restore refused by the guard while paseo plugin ls fails says the lookup failed" 1 "lookup failed" install-plugin.sh PLAYBOOK_INPUT_REF=main PLAYBOOK_INPUT_EXPECT_COMMIT="$sha" $I
+msg="$lastout $(cat "$FAKE/err")"
+check "that message still says the restore was refused, and does not show an entry or the daemon's credential" 'grep -q "was not changed" <<<"$msg" && ! grep -q d43m0ncr3d <<<"$msg" && ! grep -q "\"commit\"" <<<"$msg"'
+rm "$FAKE/ls_fail"
 mv "$FAKE/plugins.keep" "$FAKE/plugins.json"
 git -C "$T/repo" checkout -q -- tests/playbook-scripts.test.mjs
 expect "install refuses a non -dev id" 1 "ending in -dev" install-plugin.sh PLAYBOOK_INPUT_REF="$sha" PLAYBOOK_INPUT_PLUGIN_ID=x
@@ -556,6 +662,14 @@ check "the credential straddles the cut at 1500 bytes (the case is real)" '[[ "$
 expect "preflight with a credential in an Unreleased entry on the clip boundary" 0 '"main_sha"' release-preflight.sh
 check "no part of the credential is in the preflight output or on stderr" '! grep -q "TOK" <<<"$lastout $(cat "$FAKE/err")"'
 check "the entry shows the hidden credential and is clipped" 'u=$(jv .outputs.unreleased) && grep -q "https://\*\*\*@" <<<"$u" && grep -q "more bytes omitted" <<<"$u"'
+# Backslashes and double quotes: JSON escaping doubles them, so an Unreleased section of nothing else, with the clipped warning
+# of the skipped tags, no longer fits at the first budget. The budget shrinks before emit, which dies when the outputs alone are too long.
+bsline=$(printf '\\"%.0s' $(seq 1 400))
+BSLINE="$bsline" awk '/^## \[Unreleased\]/ {print; print ""; for (i = 1; i <= 6; i++) print "- " ENVIRON["BSLINE"]; print ""; skip = 1; next} /^## \[/ {skip = 0} !skip' CHANGELOG.md >CHANGELOG.new && mv CHANGELOG.new CHANGELOG.md
+command git commit -qam "backslash notes" && command git push -q origin main
+expect "preflight with an Unreleased section of backslashes and double quotes" 0 '"main_sha"' release-preflight.sh
+check "that preflight survives the plugin keeping 4000 UTF-16 units" 'survives unreleased last_tag main_sha tag_warning'
+check "that preflight kept some of the notes and a non-empty warning" 'jv .outputs.unreleased >/dev/null && [ "$(bytes "$last")" -lt 3500 ]'
 popd >/dev/null || exit 1
 echo '[{"tagName":"v0.9.0","isDraft":false,"isPrerelease":false}]' >"$FAKE/releases.json"
 cd "$T/repo" || exit 1
@@ -564,14 +678,44 @@ expect "prepare refuses when main moved since the audit" 1 "main moved since the
 expect "prepare" 0 '"pr_number":7' release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
 ver=$(jq -r .outputs.version <<<"$last")
 check "prepare returned to main" '[ "$(command git branch --show-current)" = main ]'
+check "prepare records the repository of origin for the merge (approved_repo)" '[ "$(jq -r .outputs.approved_repo <<<"$last")" = o/r ]'
 expect "prepare rerun adopts the PR a restart left" 0 "adopted the release pull request" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
 expect "prepare adopts the PR whatever order the locale sorts file names in" 0 "adopted" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha" PATH="$T/sortshim:$PATH"
 check "adopt reports the same version" '[ "$(jq -r .outputs.version <<<"$last")" = "$ver" ]'
-# Nothing of the checkout is imported or run unless it is the audited main: another branch is refused untouched.
+check "adopt records the repository of origin too" '[ "$(jq -r .outputs.approved_repo <<<"$last")" = o/r ]'
+# An interrupted prepare leaves the checkout on the release branch (release.mjs switches to it BEFORE it pushes and opens the
+# pull request): a restart must get back to main and go on to the adoption, not stop at "not on main".
+relsha=$(command git rev-parse "refs/heads/release/v$ver")
 command git switch -q "release/v$ver"
-expect "prepare refuses to run from the release branch" 1 "not on main" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+expect "prepare from a checkout left on the release branch with the PR open adopts it" 0 "adopted the release pull request" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+check "that run returned the checkout to main" '[ "$(command git branch --show-current)" = main ] && [ "$(command git rev-parse HEAD)" = "$main_sha" ]'
+cp "$FAKE/prs.json" "$FAKE/prs.open"
+command git switch -q "release/v$ver"; echo '[]' >"$FAKE/prs.json"; : >"$FAKE/log"
+expect "prepare from a checkout left on the release branch with the branch pushed and no PR opens the PR" 0 '"pr_number":7' release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+check "that run returned the checkout to main too" '[ "$(command git branch --show-current)" = main ]'
+cp "$FAKE/prs.open" "$FAKE/prs.json"
+# Any other state is refused, and the checkout is left as it was.
+: >"$FAKE/log"
+command git switch -q "release/v$ver"; echo changed >>README.md
+expect "prepare refuses a checkout on the release branch with an uncommitted change" 1 "not on main" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+check "that refusal left the checkout on the release branch with its change" '[ "$(command git branch --show-current)" = "release/v$ver" ] && grep -q changed README.md'
+command git checkout -q -- README.md; echo stray >stray.txt
+expect "prepare refuses a checkout on the release branch with an untracked file" 1 "not on main" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+rm stray.txt
+command git commit -q --allow-empty -m "an extra commit on the release branch"
+expect "prepare refuses a release branch whose tip is not a single commit on the audited main" 1 "not on main" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
 check "that refusal left the checkout on the release branch" '[ "$(command git branch --show-current)" = "release/v$ver" ]'
+command git reset -q --hard "$relsha"
 command git switch -q main
+command git switch -q -c feat/unrelated
+expect "prepare refuses a checkout on an unrelated branch" 1 "not on main" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+command git switch -q main && command git switch -q -c release/v9.9.9
+expect "prepare refuses the release branch of another version" 1 "not on main" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+command git switch -q main && command git switch -q --detach
+expect "prepare refuses a detached HEAD" 1 "not on main" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
+check "none of those refusals opened a pull request or called gh" '! grep -q "^gh " "$FAKE/log"'
+command git switch -q main && command git branch -q -D feat/unrelated release/v9.9.9
+check "the checkout is clean on main again" '[ -z "$(command git status --porcelain)" ] && [ "$(command git branch --show-current)" = main ]'
 # Nothing from the checkout is imported or run before the checkout is shown to be the audited main. A node that records
 # that it ran, and the gh log, prove the refusal came first.
 mkdir -p "$T/nodeshim"
@@ -757,6 +901,19 @@ expect "review-check: No objections, lower case, with a full stop" 0 '"review_ve
 expect "review-check: No objections in bold after blank lines" 0 '"review_verdict":"No objections"' review-check.sh "$R=
 
 **No objections**"
+# Everything the release.yaml prompt and the CHANGELOG promise is accepted: any letter case, ONE trailing full stop or
+# exclamation mark, and surrounding bold, italic, heading or quote markers. Nothing else (!!, !!!..., .!, ...) is.
+accepts() { expect "review-check: accepts [$1] (promised)" 0 '"review_verdict":"No objections"' review-check.sh "$R=$1"; }
+refuses() { expect "review-check: refuses [$1] (not promised)" 1 "neither No objections nor" review-check.sh "$R=$1"; }
+for w in "No objections" "no objections" "NO OBJECTIONS" "No Objections"; do for e in "" . '!'; do accepts "$w$e"; done; done
+for m in '**|**' '*|*' '_|_' '__|__' '# |' '### |' '> |' '> **|**' '## _|_'; do
+  pre=${m%%|*}; post=${m#*|}
+  for e in "" . '!'; do
+    accepts "${pre}No objections${e}${post}"
+    [ -z "$e" ] || accepts "${pre}No objections${post}${e}"
+  done
+done
+for bad in 'No objections!!' 'No objections!!!' 'No objections!!!...' 'No objections...' 'No objections..' 'No objections.!' 'No objections!.' '**No objections!!**' '**No objections**!!' '> No objections...' '_No objections_.!' 'No objections!?'; do refuses "$bad"; done
 expect "review-check: numbered objections are counted" 0 '"review_verdict":"2 numbered objection(s)"' review-check.sh "$R=1. **High** the version in package-lock.json differs
    evidence line
 2. **Low** the date is a day off"

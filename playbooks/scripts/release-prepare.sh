@@ -27,11 +27,28 @@ main_unchanged || die "main moved since the audit (audited $main_sha, origin/mai
 origin_repo
 repo=$REPO
 
+# Checkout state first, before anything is read from it. An interrupted prepare can leave the checkout
+# on the release branch (release.mjs switches to it before pushing and opening the pull request), and
+# there package.json, package-lock.json and CHANGELOG.md differ from main by design. Return to main only
+# from a release/v<semver> branch with a clean tree and a tip that is a single commit on the audited
+# main. Any other state that is not main is refused. Nothing is imported or run before this.
+current=$(git branch --show-current)
+if [ "$current" != main ]; then
+  case $current in
+    release/v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) die "not on main: start this playbook in the main checkout (on ${current:-a detached HEAD})" ;;
+  esac
+  [ -z "$(git status --porcelain)" ] || die "not on main: the checkout is on $current with uncommitted changes; clean it up and switch to main"
+  [ "$(git rev-list --parents -n 1 HEAD)" = "$(git rev-parse HEAD) $main_sha" ] ||
+    die "not on main: the checkout is on $current but its tip is not a single commit on the audited main $main_sha; switch to main by hand"
+  git switch --quiet main || die "could not switch from $current back to main"
+  [ "$(git rev-parse HEAD)" = "$main_sha" ] || die "main is not at the audited commit $main_sha after switching back"
+fi
+
 # Nothing from the checkout may be imported (node) or run before it is shown to be the audited main:
 # on main, with scripts/, package.json and package-lock.json equal to the audited commit (no edit,
 # no staged, untracked or ignored file). Limit: a deliberately malicious helper that is itself part of
 # the audited main is not detected.
-[ "$(git branch --show-current)" = main ] || die "not on main: start this playbook in the main checkout"
 git diff --quiet "$main_sha" -- scripts package.json package-lock.json ||
   die "scripts/, package.json or package-lock.json differ from the audited main $main_sha; refusing to import them. Restore them and start again"
 [ -z "$(git ls-files --others -- scripts package.json package-lock.json)" ] ||
@@ -138,7 +155,7 @@ case $(jq length <<<"$prs") in
     problem=$(release_problem "$sha")
     [ -z "$problem" ] || die "an open release pull request exists ($url) that is not the release this request would prepare ($problem); close it first"
     back_to_main
-    outputs=$(jq -c --arg sha "$sha" --arg v "$version" '.[0] | {version: $v, pr_url: .url, pr_number: .number, head_sha: $sha}' <<<"$prs")
+    outputs=$(jq -c --arg sha "$sha" --arg v "$version" --arg repo "$repo" '.[0] | {version: $v, pr_url: .url, pr_number: .number, head_sha: $sha, approved_repo: $repo}' <<<"$prs")
     emit "" "adopted the release pull request a previous attempt opened: $url" "$outputs"
     exit 0
     ;;
@@ -165,8 +182,8 @@ After merge: npm run release:tag -- $version") || die "could not open the pull r
   url=$(printf '%s\n' "$created" | grep -E '^https://.*/pull/[0-9]+$' | tail -n 1 || true)
   [ -n "$url" ] || die "could not read the pull request url from: $created"
   back_to_main
-  outputs=$(jq -cn --arg version "$version" --arg url "$url" --arg sha "$sha" --argjson number "${url##*/}" \
-    '{version: $version, pr_url: $url, pr_number: $number, head_sha: $sha}')
+  outputs=$(jq -cn --arg version "$version" --arg url "$url" --arg sha "$sha" --arg repo "$repo" --argjson number "${url##*/}" \
+    '{version: $version, pr_url: $url, pr_number: $number, head_sha: $sha, approved_repo: $repo}')
   emit "" "opened $url for the branch a previous attempt pushed ($version)" "$outputs"
   exit 0
 fi
@@ -192,6 +209,6 @@ if [ -n "$problem" ] || ! main_unchanged; then
   die "main moved while prepare ran, so $url may not be based on the audited commit (${problem:-main changed}). Undo: close $url, run git push --force-with-lease=refs/heads/release/v$version:$sha origin :refs/heads/release/v$version (deletes the remote branch only if it is still $sha) and [ \"\$(git rev-parse refs/heads/release/v$version)\" = $sha ] && git branch -D release/v$version (deletes the local branch only if it is still $sha), then start the release again"
 fi
 
-outputs=$(jq -cn --arg version "$version" --arg url "$url" --arg sha "$sha" --argjson number "${url##*/}" \
-  '{version: $version, pr_url: $url, pr_number: $number, head_sha: $sha}')
+outputs=$(jq -cn --arg version "$version" --arg url "$url" --arg sha "$sha" --arg repo "$repo" --argjson number "${url##*/}" \
+  '{version: $version, pr_url: $url, pr_number: $number, head_sha: $sha, approved_repo: $repo}')
 emit "" "opened $url for $version" "$outputs"

@@ -72,6 +72,7 @@ steps:
     script: { run: install-plugin.sh }
     inputs:
       ref: "{{ steps.resolve.outputs.commit }}"
+      requested_ref: "{{ playbook.inputs.ref }}"
       plugin_id: ~
       allow_script_changes: ~
     outputs:

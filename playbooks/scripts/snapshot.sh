@@ -4,6 +4,7 @@
 
 base=${PLAYBOOK_INPUT_BASE:?}
 scripts_unchanged "$base" strict
+origin_repo
 feature_branch "$base"
 head=$(git rev-parse HEAD)
 tree=$(worktree_tree)
@@ -76,15 +77,20 @@ commit_list() {
 
 # The plugin keeps the last 4000 UTF-16 units of output (never more than the bytes): keep the whole
 # result line under 3400 bytes. files and extra go to clip raw: clip hides credentials, then cuts.
+# The final line is measured here (as emit serializes it) and the budgets shrink BEFORE emit is called:
+# JSON escaping of backslashes and quotes can nearly double a clipped field. emit dies only as a last resort.
 fmax=1400 cmax=600 emax=400
-while :; do
-  outputs=$(jq -cn --arg tree "$tree" --arg branch "$BRANCH" --arg head "$head" \
+build() {
+  outputs=$(jq -cn --arg tree "$tree" --arg branch "$BRANCH" --arg head "$head" --arg repo "$REPO" \
     --arg files "$(clip "$fmax" "$files")" \
     --arg commits "$(or_none "$(commit_list "$cmax")")" --arg count "$commit_count" \
     --arg extra "$(or_none "$(clip "$emax" "$extra")")" \
-    '{tree: $tree, files: $files, commits: $commits, commit_count: $count, extra_files: $extra, approved_branch: $branch, approved_head: $head}')
-  line=$(emit "" "snapshot $tree on $BRANCH at $head" "$outputs")
-  [ "$(bytes "$line")" -lt 3400 ] || [ "$fmax" -le 200 ] || { fmax=$((fmax / 2)); cmax=$((cmax / 2)); emax=$((emax / 2)); continue; }
+    '{tree: $tree, files: $files, commits: $commits, commit_count: $count, extra_files: $extra, approved_branch: $branch, approved_head: $head, approved_repo: $repo}')
+  summary="snapshot $tree on $BRANCH at $head"
+}
+while :; do
+  build
+  fit_line "$summary" "$outputs" || [ "$fmax" -le 1 ] || { fmax=$((fmax / 2)); cmax=$((cmax / 2)); emax=$((emax / 2)); continue; }
   break
 done
-printf '%s\n' "$line"
+emit "" "$summary" "$outputs"

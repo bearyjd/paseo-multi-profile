@@ -17,7 +17,12 @@ expect=${PLAYBOOK_INPUT_EXPECT_COMMIT:-}
 if [ -n "$expect" ]; then
   # A restore refused by the guard leaves the plugin as it is: read what it reports (read-only) and say so.
   if ! guard=$(scripts_unchanged main fork 2>&1 >/dev/null); then
-    now=$(clip 600 "$(paseo plugin ls 2>&1 | head -n 20)") || now="(paseo plugin ls failed)"
+    # Only this plugin's entry, from the id-filtered JSON lookup; clip hides credentials BEFORE it cuts.
+    if listing=$(paseo plugin ls --json 2>/dev/null) && now=$(jq -c --arg id "$id" '[.[] | select(.id == $id)] | first // empty' <<<"$listing" 2>/dev/null); then
+      now=$(clip 600 "${now:-$id is not in the plugin list}")
+    else
+      now="the lookup failed (paseo plugin ls --json did not answer), so the state of $id is unknown"
+    fi
     die "$guard
 The restore was refused, so $id was not changed. It MAY still run the test commit $expect (or something else: another install may have changed it since).
 paseo plugin ls reports:
@@ -28,7 +33,8 @@ else
   scripts_unchanged main fork
 fi
 remote=$(git remote get-url origin)
-resolve_ref "$ref"
+# The requested ref lets a tag-only commit (a tag on origin no branch holds) through, as resolve-ref.sh did.
+resolve_ref "$ref" "${PLAYBOOK_INPUT_REQUESTED_REF:-}"
 commit=$RESOLVED
 
 # Compare remotes without a trailing slash or .git.

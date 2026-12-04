@@ -6,6 +6,8 @@ const allowedNames = new Set([
   "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "TERM", "TZ", "USER", "LOGNAME", "SHELL",
   // What node needs to start from a version manager or a proxy-less shell.
   "NODE_PATH", "NODE_OPTIONS", "NVM_BIN", "NVM_DIR", "VOLTA_HOME", "FNM_DIR",
+  // A tool in a non-standard library directory (a jq or git from a prefix) passes the probe and must run inside too.
+  "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
 ]);
 const allowed = (name) => allowedNames.has(name) || name.startsWith("LC_");
 

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # One look at the pull request's checks. 75 = still running; outcome green or red.
 # The checks named in PLAYBOOK_INPUT_REQUIRED_CHECKS (default: check, this repo's CI job) must exist
-# and succeed, as check runs of the workflow run whose path is PLAYBOOK_INPUT_REQUIRED_WORKFLOW_PATH
-# (default .github/workflows/ci.yml), never as a commit status of the same name or a same-named job of
-# another workflow (see ci-lib.sh): an unrelated or skipped check never makes the pull request green.
+# and succeed, as check runs of the workflow named in PLAYBOOK_INPUT_REQUIRED_WORKFLOW (default CI), never
+# as a commit status of the same name (see ci-lib.sh): an unrelated, unknown or skipped check never makes the pull request green.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/ci-lib.sh"
 
@@ -11,7 +10,7 @@ number=${PLAYBOOK_INPUT_PR_NUMBER:?}
 sha=${PLAYBOOK_INPUT_HEAD_SHA:?}
 base=${PLAYBOOK_INPUT_BASE:-main}
 required=${PLAYBOOK_INPUT_REQUIRED_CHECKS:-check}
-wpath=${PLAYBOOK_INPUT_REQUIRED_WORKFLOW_PATH:-.github/workflows/ci.yml}
+workflow=${PLAYBOOK_INPUT_REQUIRED_WORKFLOW:-CI}
 
 scripts_unchanged "$base" fork
 origin_repo
@@ -29,7 +28,7 @@ fi
 [ "$state" != MERGED ] || { emit green "already merged: $url" "$(jq -cn '{ci_result: "pull request already merged, checks not examined"}')"; exit 0; }
 [ "$(jq -r .mergeable <<<"$pr")" != CONFLICTING ] || die "the pull request conflicts with its base: $url"
 
-ci_eval "$pr" "$required" "$wpath"
+ci_eval "$pr" "$required" "$workflow"
 case "$CI_STATE" in
   pending) not_yet "$CI_DETAIL" ;;
   red) emit red "CI did not pass on $(clip 200 "$url"): $CI_DETAIL. Read the log with: gh run list --repo $REPO --commit $sha, then gh run view <id> --log-failed" "$(jq -cn --arg r "$CI_RESULT" '{ci_result: $r}')" ;;

@@ -1,5 +1,5 @@
 title: Cut a release
-description: Audits what merged against the CHANGELOG, then runs release:prepare, has a second model review the release PR while CI runs, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace). Known limits. Prepare re-checks main right before and after release.mjs runs but not during it, so main moving inside that short window is caught afterwards with undo instructions. A rerun adopts a leftover release pull request or pushed release branch only when it matches the requested bump, sits directly on the audited main and its package.json, package-lock.json and CHANGELOG.md equal what prepare would write from the audited files (only the release date may differ), and their file modes are unchanged. Prepare imports scripts/lib helpers only after checking that the checkout is main and that scripts/, package.json and package-lock.json equal the audited commit. A deliberately malicious helper committed to the audited main itself is not detected. The review must be No objections alone on one line (case, a trailing full stop or exclamation mark, and surrounding bold, italic, heading or quote markers are ignored; any other punctuation or wording is refused) or a numbered list in which every marker line carries text and no line is No objections. The reviewer is asked for at most 20 numbered objections of at most 600 characters each, because the plugin passes the whole review to the next step as one environment variable and one of about 128 KiB or more cannot start the step. That cap is guidance in the reviewer prompt, not enforced by the check, which cannot run on a review too large for the variable.
+description: Audits what merged against the CHANGELOG, then runs release:prepare, has a second model review the release PR while CI runs, merges, tags with release:tag and waits for the GitHub Release. A human approves prepare, merge and tag. Start it in the main checkout on a clean, up-to-date main (Start, not Start in a new workspace). Known limits. Prepare re-checks main right before and after release.mjs runs but not during it, so main moving inside that short window is caught afterwards with undo instructions. A rerun adopts a leftover release pull request or pushed release branch only when it matches the requested bump, sits directly on the audited main and its package.json, package-lock.json and CHANGELOG.md equal what prepare would write from the audited files (only the release date may differ), and their file modes are unchanged. Prepare imports scripts/lib helpers only after checking that the checkout is main and that scripts/, package.json and package-lock.json equal the audited commit. A deliberately malicious helper committed to the audited main itself is not detected. A rerun after an interruption that left the checkout on the release branch switches back to main first, but only when the tree is clean and the branch tip is a single commit on the audited main; any other state is refused. The undo command printed after a mismatch is pinned to the release branch tip read right after release.mjs returns, so a push to that branch in that instant would be pinned too (a known limit). The repository of origin is recorded when the release pull request is opened or adopted (approved_repo), and the merge refuses if origin points elsewhere by then. The review must be No objections alone on one line (case, at most one trailing full stop or exclamation mark, and surrounding bold, italic, heading or quote markers are ignored; any other punctuation or wording is refused) or a numbered list in which every marker line carries text and no line is No objections. The reviewer is asked for at most 20 numbered objections of at most 600 characters each, because the plugin passes the whole review to the next step as one environment variable and one of about 128 KiB or more cannot start the step. That cap is guidance in the reviewer prompt, not enforced by the check, which cannot run on a review too large for the variable.
 
 inputs:
   bump:
@@ -70,6 +70,7 @@ steps:
       pr_url: { type: string }
       pr_number: { type: number }
       head_sha: { type: string }
+      approved_repo: { type: string }
     timeout: 10m
 
   - id: review
@@ -97,8 +98,8 @@ steps:
         Report anything that would make the tag or release wrong.
 
         Return `review_objections`: either the numbered objections (1. 2. ...), or the words
-        No objections alone on one line (case, a trailing full stop or exclamation mark, and
-        surrounding bold, italic, heading or quote markers are ignored; nothing else may be on
+        No objections alone on one line (case, at most one trailing full stop or exclamation mark,
+        and surrounding bold, italic, heading or quote markers are ignored; nothing else may be on
         that line). Give at most 20 numbered objections, each at most 600 characters, every
         number followed by its text (a bare 2. or a No objections line among the items is
         refused). It must never be blank.
@@ -154,7 +155,7 @@ steps:
     title: Merge the release PR
     needs: [merge_gate]
     script: { run: merge-pr.sh }
-    inputs: [pr_number, head_sha]
+    inputs: [pr_number, head_sha, approved_repo]
     outputs:
       merge_commit: { type: string }
     timeout: 5m

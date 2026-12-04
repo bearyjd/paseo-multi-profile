@@ -1,41 +1,30 @@
 # shellcheck shell=bash
 # The required-check predicate, shared by wait-ci.sh and merge-pr.sh. Sourced (after lib.sh), never run.
-# Needs REPO (from origin_repo) and the helpers of lib.sh.
+# Needs the helpers of lib.sh (clip).
 
-# ci_eval PR_JSON REQUIRED_CHECKS WORKFLOW_PATH
+# ci_eval PR_JSON REQUIRED_CHECKS [WORKFLOW_NAME]
 # PR_JSON is gh pr view --json statusCheckRollup,... output. Sets CI_STATE to green, red or pending
 # and CI_DETAIL to a short human reason.
-# A required check only counts when it is a check run (not a commit status) whose workflow run, read
-# from the run id in its detailsUrl, has the path WORKFLOW_PATH (for example .github/workflows/ci.yml)
-# and the pull request head commit: another workflow that merely reuses the display names does not count.
-# A lookup that fails is "pending" (try again), never green.
+# A required check only counts when it is a check run (not a commit status) with a required display
+# name whose workflowName is WORKFLOW_NAME (default CI). No gh call is made. Known limit: the match is
+# by display names, so another workflow that reuses them could satisfy it.
+# EVERY entry of statusCheckRollup is counted: an entry of unknown shape (not an object, or with
+# neither status nor state) is pending, never dropped, so it can never make the result green.
 # shellcheck disable=SC2034  # CI_STATE and CI_DETAIL are read by the scripts that source this file
 ci_eval() {
-  local pr=$1 required=$2 wpath=$3 head ids id info path run_head ok="[]" verdict bad
-  head=$(jq -r '.headRefOid // ""' <<<"$pr")
-  # Run ids of the check runs that carry a required name.
-  ids=$(jq -r --arg required "$required" '
-    ($required | split(",") | map(select(. != ""))) as $req
-    | [.statusCheckRollup[]? | select(.__typename == "CheckRun" and ((.name // "") as $n | $req | index($n) != null))
-       | (.detailsUrl // "") | capture("/actions/runs/(?<id>[0-9]+)")? | .id] | unique | .[]' <<<"$pr") || { CI_STATE=pending; CI_DETAIL="could not read the checks"; return 0; }
-  for id in $ids; do
-    if ! info=$(gh api "repos/$REPO/actions/runs/$id" --jq '[.path, .head_sha] | @tsv' 2>/dev/null); then
-      CI_STATE=pending; CI_DETAIL="could not look up workflow run $id"; return 0
-    fi
-    path=${info%%$'\t'*}; run_head=${info#*$'\t'}
-    # A run of a workflow from another ref reads path@ref.
-    path=${path%%@*}
-    if [ "$path" = "$wpath" ] && [ "$run_head" = "$head" ]; then
-      ok=$(jq -c --arg id "$id" '. + [$id]' <<<"$ok")
-    fi
-  done
-  verdict=$(jq -c --arg required "$required" --argjson ok "$ok" '
-    [.statusCheckRollup[]? | {
-      name: (.name // .context),
-      real: (.__typename == "CheckRun" and (((.detailsUrl // "") | capture("/actions/runs/(?<id>[0-9]+)")? | .id) as $i | $i != null and ($ok | index($i) != null))),
-      result: (.conclusion // .state // ""),
-      pending: (if has("status") then .status != "COMPLETED" else (.state == "PENDING" or .state == "EXPECTED") end)
-    }] as $all
+  local pr=$1 required=$2 workflow=${3:-CI} verdict bad
+  verdict=$(jq -c --arg required "$required" --arg workflow "$workflow" '
+    (.statusCheckRollup // []) as $roll
+    | if ($roll | type) != "array" then error("statusCheckRollup is not a list") else . end
+    | [$roll[] | if type != "object" then {name: "unknown entry", real: false, result: "", pending: true}
+      else {
+        name: ((.name // .context // "unknown entry") | tostring),
+        real: (.__typename == "CheckRun" and (.workflowName // "") == $workflow),
+        result: ((.conclusion // .state // "") | tostring),
+        pending: (if has("status") then .status != "COMPLETED"
+                  elif has("state") then (.state == "PENDING" or .state == "EXPECTED")
+                  else true end)
+      } end] as $all
     | ($required | split(",") | map(select(. != ""))) as $req
     | {
         pending: ($all | map(select(.pending)) | length),
@@ -47,7 +36,7 @@ ci_eval() {
     CI_STATE=pending; CI_DETAIL="$(jq .pending <<<"$verdict") check(s) still running"; return 0
   fi
   if [ "$(jq '.missing | length' <<<"$verdict")" -ne 0 ]; then
-    CI_STATE=pending; CI_DETAIL="waiting for required check(s) of $wpath: $(clip 300 "$(jq -r '.missing | join(", ")' <<<"$verdict")")"; return 0
+    CI_STATE=pending; CI_DETAIL="waiting for required check(s): $(clip 300 "$(jq -r '.missing | join(", ")' <<<"$verdict")")"; return 0
   fi
   # Names are cut at 80 characters, 300 in all: a matrix can fail dozens of jobs.
   bad=$(jq -r '(.failed + .required_not_success) | unique as $u | ($u | length) as $n

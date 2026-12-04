@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The engine accepts a whitespace-only string as a declared output, so a blank or malformed review
 # would reach the merge gate looking like a review. Accept only "No objections" alone on one line
-# (case, a trailing full stop or exclamation mark, and surrounding bold, italic, heading or quote markers ignored) or a numbered list of objections (1. text), every marker
+# (case, at most ONE trailing full stop or exclamation mark, and surrounding bold, italic, heading or quote markers ignored) or a numbered list of objections (1. text), every marker
 # line carrying text. A bare marker (1.) or a No objections line among the items is refused: the
 # review would contradict itself or hide an objection. One awk pass reads all the input, so under
 # pipefail nothing exits early and breaks a pipe.
@@ -23,7 +23,7 @@ stats=$(printf '%s\n' "$trimmed" | LC_ALL=C awk '
     u = tolower($0)
     gsub(/\302\240|\342\200[\200-\212\250\251\257]|\342\201\240|\357\273\277|\342\200[\213-\215]|\342\201\237|\343\200\200/, " ", u)
     gsub(/[[:space:]]+/, " ", u)
-    plain = u; sub(/^[[:space:]*_#>]+/, "", plain); sub(/[[:space:]*_.!]+$/, "", plain)
+    plain = u; sub(/^[[:space:]*_#>]+/, "", plain); sub(/[[:space:]*_]+$/, "", plain); sub(/[.!]$/, "", plain); sub(/[[:space:]*_]+$/, "", plain)
     kind = "other"
     if (plain == "no objections") { noobj++; kind = "none" }
     s = $0; sub(/^[[:space:]]+/, "", s)
