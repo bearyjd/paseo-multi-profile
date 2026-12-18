@@ -98,6 +98,10 @@ describe("header pin button recovery", () => {
           // The failure was the live one and was handled first, so a restart is right. What must never
           // happen is the replacement being applied and then released along with its subscription.
           expect(host.live.has("c")).toBe(false);
+          expect(error).toHaveBeenCalled();
+        } else {
+          // No restart: then the replacement snapshot must have been applied, not silently dropped.
+          expect([...host.live.keys()].sort()).toEqual(["a", "c"]);
         }
       } finally {
         vi.restoreAllMocks();

@@ -4,7 +4,7 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-04
+## [0.3.0] - 2026-12-18
 
 - Profiles sidebar: new Recent and Pinned views, with the Recent limit (1 to 100, default 5) set on the Profiles screen.
 - Profiles sidebar: pin or unpin a workspace from its row or from the workspace header.
