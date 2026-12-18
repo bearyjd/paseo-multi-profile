@@ -41,7 +41,7 @@ export function projectSections(
  */
 export function removalMessage(carriers: number, failed: number): string {
   const rule =
-    "A project shows under the profile its other workspaces carry, under Multiple profiles when they carry several, or under Unassigned when none has one.";
+    "A project shows under the profile its workspaces still carry (this one may carry another), under Multiple profiles when they carry several, or under Unassigned when none carries one.";
   if (failed > 0) {
     return `Removed. The profile label could not be cleared from ${failed} of ${carriers} workspace(s); the sidebar ignores it, and you can clear it from them later. ${rule}`;
   }

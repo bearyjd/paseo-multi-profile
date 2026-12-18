@@ -48,14 +48,17 @@ export function startPinButtons(client: PluginClientContext): () => void {
   };
 
   /** A snapshot is the first page, delivered again after every reconnect. */
-  async function load(first: { entries: Entry[]; pageInfo: { nextCursor: string | null } }) {
+  async function load(
+    first: { entries: Entry[]; pageInfo: { nextCursor: string | null } },
+    onError: (error: unknown) => void,
+  ) {
     const current = ++generation;
     try {
       await loadPages(first, current);
     } catch (error) {
-      // A newer snapshot replaced this one while its page request was failing: not news about the subscription.
-      if (stopped || current !== generation) return;
-      throw error;
+      // A newer snapshot replaced this one while its page request was failing: not news about the
+      // subscription. Decided and reported in this same step, so no replacement can slip in between.
+      if (!stopped && current === generation) onError(error);
     } finally {
       if (current === generation) {
         loading = false;
@@ -130,7 +133,7 @@ export function startPinButtons(client: PluginClientContext): () => void {
         };
         unsubscribe = subscription.subscribe({
           snapshot: (snapshot) => {
-            if (!stale()) void load(snapshot).catch(failed);
+            if (!stale()) void load(snapshot, failed);
           },
           update: (message) => {
             if (stale() || message.type !== "workspace_update") return;

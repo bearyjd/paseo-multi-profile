@@ -69,6 +69,42 @@ describe("header pin buttons", () => {
 });
 
 describe("header pin button recovery", () => {
+  it.each([0, 1, 2, 5])(
+    "ignores a stale page failure when a replacement snapshot arrives %i microtask turns later",
+    async (turns) => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const host = fake();
+        const list = host.client.paseo.workspaces.list;
+        const working = list.getMockImplementation()!;
+        let rejectPage: (reason: unknown) => void = () => {};
+        list.mockImplementation((options: any) =>
+          options.subscribe ? working(options) : new Promise((_, reject) => (rejectPage = reject)),
+        );
+        startPinButtons(host.client);
+        await settle();
+        host.snapshot(["a"], "next");
+        await settle();
+        rejectPage(new Error("timeout"));
+        for (let i = 0; i < turns; i++) await Promise.resolve();
+        host.snapshot(["a", "c"], null);
+        await settle();
+        if (turns === 0) {
+          // The replacement arrived before the failure was handled: the failure is stale.
+          expect([...host.live.keys()].sort()).toEqual(["a", "c"]);
+          expect(host.release).not.toHaveBeenCalled();
+          expect(error).not.toHaveBeenCalled();
+        } else if (host.release.mock.calls.length > 0) {
+          // The failure was the live one and was handled first, so a restart is right. What must never
+          // happen is the replacement being applied and then released along with its subscription.
+          expect(host.live.has("c")).toBe(false);
+        }
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
   it("ignores a page failure that surfaces after a replacement snapshot was applied", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -207,5 +243,25 @@ describe("visit ties against the saved history", () => {
     const merged = mergeVisits(saved, [["fresh", 5]]);
     expect(Object.keys(merged)).toHaveLength(100);
     expect(merged.fresh).toBe(5);
+  });
+});
+
+describe("visit order across merges", () => {
+  it("keeps the later arrival when an existing key is visited again at the same time", () => {
+    const saved: Record<string, number> = { A: 1 };
+    for (let i = 0; i < 99; i++) saved[`o${i}`] = 5;
+    const merged = mergeVisits(saved, [["B", 5], ["A", 5]]);
+    expect(Object.keys(merged)).toHaveLength(100);
+    expect(merged.A).toBe(5);
+    expect(merged.B).toBe(5);
+    expect(merged.o0).toBeUndefined();
+  });
+
+  it("merging a result again keeps the newest equal-time visit", () => {
+    const first = mergeVisits({}, Array.from({ length: 100 }, (_, i) => [`w${i}`, 5] as const));
+    const second = mergeVisits(first, [["fresh", 5]]);
+    expect(second.fresh).toBe(5);
+    expect(second.w99).toBe(5);
+    expect(second.w0).toBeUndefined();
   });
 });

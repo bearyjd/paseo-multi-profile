@@ -6,11 +6,18 @@ export function mergeVisits(
   visits: Iterable<readonly [string, number]>,
 ): Record<string, number> {
   const merged = new Map(Object.entries(openedAt));
-  for (const [key, time] of visits) merged.set(key, Math.max(time, merged.get(key) ?? 0));
+  for (const [key, time] of visits) {
+    // Delete first: setting an existing key would keep its old place, and place is the arrival order.
+    const before = merged.get(key) ?? 0;
+    merged.delete(key);
+    merged.set(key, Math.max(time, before));
+  }
   // Saved visits come first and unsaved ones after: of equal times the later arrival is the newer.
   const ranked = [...merged].map((entry, order) => ({ entry, order }));
   ranked.sort((a, b) => b.entry[1] - a.entry[1] || b.order - a.order);
-  return Object.fromEntries(ranked.slice(0, MAX_RECENT_WORKSPACES).map(({ entry }) => entry));
+  const keep = new Set(ranked.slice(0, MAX_RECENT_WORKSPACES).map(({ entry }) => entry[0]));
+  // Returned oldest arrival first, as it came in, so merging the result again keeps the same order.
+  return Object.fromEntries([...merged].filter(([key]) => keep.has(key)));
 }
 
 /**

@@ -467,7 +467,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     // by an empty one; the visits waiting in memory are then saved into it.
     if (history.status === "invalid" && !resettingHistory.current) {
       resettingHistory.current = true;
-      // A failed reset is tried again after a pause, not as soon as the host reports a new document.
+      // A failed reset is tried again after a pause, not as soon as the host reports new settings.
       const done = (ok: boolean) => {
         if (ok) {
           resettingHistory.current = false;

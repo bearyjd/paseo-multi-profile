@@ -37,8 +37,8 @@ describe("removalMessage", () => {
   it("states the grouping rule on success", () => {
     const text = removalMessage(2, 0);
     expect(text).toContain("Cleared the profile label from 2 workspace(s)");
-    expect(text).toContain("profile its other workspaces carry");
-    expect(text).toContain("Unassigned when none has one");
+    expect(text).toContain("profile its workspaces still carry");
+    expect(text).toContain("Unassigned when none carries one");
   });
   it("says a failed label is ignored, not that it still groups", () => {
     const text = removalMessage(3, 1);
