@@ -13,7 +13,7 @@ import * as pluginUi from "@getpaseo/plugin/client/ui";
 import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { projectSections } from "./project-sections";
-import { mergeVisits, unsavedVisits } from "./visit-history";
+import { displayedHistory, mergeVisits, queueVisit, unsavedVisits } from "./visit-history";
 import { assignProfile } from "./assign";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
@@ -457,7 +457,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const selectedKey = props.active.workspace?.key ?? null;
   useEffect(() => {
     if (!selectedKey) return;
-    unsavedVisits.set(selectedKey, Date.now());
+    queueVisit(unsavedVisits, selectedKey, Date.now());
     setFlush((count) => count + 1);
   }, [selectedKey]);
   useEffect(() => {
@@ -503,7 +503,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   );
   // Visits not saved yet count too, or a failing save would hide what was just opened.
   const openedAt = useMemo(
-    () => mergeVisits(history.status === "ready" ? history.values.openedAt : {}, unsavedVisits),
+    () => displayedHistory(history, unsavedVisits),
     [history, flush],
   );
   const recent = useWorkspaces({

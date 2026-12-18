@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { startPinButtons } from "../client/pin-buttons";
-import { mergeVisits } from "../client/visit-history";
+import { displayedHistory, mergeVisits, queueVisit } from "../client/visit-history";
 
 const settle = () => new Promise<void>((resolve) => setTimeout(() => resolve(), 0));
 
@@ -75,9 +75,15 @@ describe("header pin button recovery", () => {
       const host = fake();
       const list = host.client.paseo.workspaces.list;
       const working = list.getMockImplementation()!;
-      let rejectPage: (reason: unknown) => void = () => {};
+      let rejectPage: ((reason: unknown) => void) | null = null;
+      let pageRequests = 0;
       list.mockImplementation((options: any) =>
-        options.subscribe ? working(options) : new Promise((_, reject) => (rejectPage = reject)),
+        options.subscribe
+          ? working(options)
+          : new Promise((_, reject) => {
+              pageRequests++;
+              rejectPage = reject;
+            }),
       );
       startPinButtons(host.client);
       await settle();
@@ -85,7 +91,9 @@ describe("header pin button recovery", () => {
       await settle();
       host.snapshot(["a", "c"], null);
       await settle();
-      rejectPage(new Error("timeout"));
+      expect(pageRequests).toBeGreaterThan(0);
+      expect(rejectPage).not.toBeNull();
+      rejectPage!(new Error("timeout"));
       await settle();
       expect([...host.live.keys()].sort()).toEqual(["a", "c"]);
       expect(host.release).not.toHaveBeenCalled();
@@ -132,7 +140,20 @@ describe("visit history", () => {
   });
 
   it("shows a visit that cannot be saved yet when the saved history is unreadable", () => {
-    expect(mergeVisits({}, [["fresh", 9]])).toEqual({ fresh: 9 });
+    const visits = [["fresh", 9]] as const;
+    expect(displayedHistory({ status: "error" }, visits)).toEqual({ fresh: 9 });
+    expect(displayedHistory({ status: "invalid" }, visits)).toEqual({ fresh: 9 });
+    expect(displayedHistory({ status: "ready", values: { openedAt: { old: 1 } } }, visits)).toEqual({ fresh: 9, old: 1 });
+  });
+
+  it("bounds the queue of unsaved visits to the newest", () => {
+    const queue = new Map<string, number>();
+    for (let i = 0; i < 1000; i++) queueVisit(queue, `w${i}`, i);
+    expect(queue.size).toBeLessThanOrEqual(100);
+    expect(queue.get("w999")).toBe(999);
+    expect(queue.has("w0")).toBe(false);
+    queueVisit(queue, "w950", 5000);
+    expect(queue.get("w950")).toBe(5000);
   });
 
   it("is bounded", () => {

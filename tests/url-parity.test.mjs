@@ -33,6 +33,15 @@ const URLS = [
   "http://github.com/o/r",
   "git@gitlab.com:o/r",
   "https://github.com/o/r.git.git",
+  "https://GitHub.com/O/R.GIT",
+  "https://github.com/o/R.Git",
+  "https://github.com/o/r.git/",
+  "https://github.com/o/R.GIT/",
+  "https://github.com/o/.GIT",
+  "https://github.com/o/.git",
+  "https://github.com/o/x.GIT.git",
+  "ssh://git@github.com/o/r.Git",
+  "git@github.com:o/r.GIT",
 ];
 
 describe("repository URL parsers", () => {

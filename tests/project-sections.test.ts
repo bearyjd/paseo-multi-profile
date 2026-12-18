@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectSections } from "../client/project-sections";
+import { projectSections, removalMessage } from "../client/project-sections";
 import { ALL_PROFILES, PINNED_WORKSPACES, RECENT_WORKSPACES, UNASSIGNED } from "../shared/profiles";
 
 const profiles = [{ id: "home", name: "Home" }, { id: "work", name: "Work" }];
@@ -29,5 +29,26 @@ describe("project sections", () => {
     for (const active of [PINNED_WORKSPACES, RECENT_WORKSPACES]) {
       expect(projectSections([meute], [], profiles, active, true)).toEqual([]);
     }
+  });
+});
+
+describe("removalMessage", () => {
+  it("states the grouping rule on success", () => {
+    const text = removalMessage(2, 0);
+    expect(text).toContain("Cleared the profile label from 2 workspace(s)");
+    expect(text).toContain("profile of its other workspaces");
+    expect(text).toContain("Unassigned when none has one");
+  });
+  it("says a failed label is ignored, not that it still groups", () => {
+    const text = removalMessage(3, 1);
+    expect(text).toContain("could not be cleared from 1 of 3");
+    expect(text).toContain("ignores it");
+    expect(text).not.toContain("stay grouped");
+  });
+  it("matches projectSections: a label of a removed profile is ignored", () => {
+    const kept = [{ id: "work", name: "Work" }];
+    const a = group("p", [workspace("1"), workspace("2")]);
+    const sections = projectSections([a], [group("home", [workspace("1")]), group("work", [workspace("2")])], kept, ALL_PROFILES, true);
+    expect(sections.map(section => section.id)).toEqual(["work"]);
   });
 });

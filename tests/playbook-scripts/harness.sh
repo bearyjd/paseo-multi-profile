@@ -79,6 +79,10 @@ B=PLAYBOOK_INPUT_BASE=main
 echo "## lib"
 out=$(bash -c '. "$1"; echo "see https://user:s3cret@github.com/o/r.git now" | redact' _ "$SC/lib.sh")
 check "redact hides the credential" '! grep -q s3cret <<<"$out" && grep -q "https://\*\*\*@github.com" <<<"$out"'
+out=$(bash -c '. "$1"; printf "%s\n" "a HTTPS://u:UPPERtok@github.com/o/r b Https://x:MixTok@h/r c ssh://git:sshtok@github.com/o/r d SSH://sshuser@h.example/x" | redact' _ "$SC/lib.sh")
+check "redact hides credentials with an uppercase scheme and in ssh:// userinfo" '! grep -qE "UPPERtok|MixTok|sshtok|sshuser@" <<<"$out" && grep -q "HTTPS://\*\*\*@github.com" <<<"$out" && grep -q "ssh://\*\*\*@github.com" <<<"$out"'
+out=$(bash -c '. "$1"; emit "" "see HTTPS://u:UPPERtok@h/x ssh://git:sshtok@h/y" "{\"u\":\"SSH://a:sshtok2@h/z HTTPS://u:UPPERtok2@h/q\"}"' _ "$SC/lib.sh")
+check "emit hides uppercase-scheme and ssh credentials in summary and outputs" '! grep -qE "UPPERtok|sshtok" <<<"$out" && jq -e ".outputs.u == \"SSH://***@h/z HTTPS://***@h/q\"" <<<"$out" >/dev/null'
 out=$(bash -c '. "$1"; die "bad https://u:p4ss@h/x"' _ "$SC/lib.sh" 2>&1 || true)
 check "die redacts stdout and stderr" '! grep -q p4ss <<<"$out"'
 out=$(bash -c '. "$1"; clip 5 abc' _ "$SC/lib.sh")
@@ -977,6 +981,11 @@ view "[$(cr check CI COMPLETED FAILURE)]"; HARNESS_OC=red HARNESS_CIR="required 
 view "[$ok]"; jq '.state = "MERGED"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
 HARNESS_OC=green HARNESS_CIR="pull request already merged, checks not examined" expect "ci: an already merged PR is told apart from a verified green one" 0 'already merged, checks not examined' wait-ci.sh "${C[@]}"
 
+view "[$ok,{\"name\":\"\",\"status\":\"COMPLETED\",\"conclusion\":null}]"; HARNESS_OC=red HARNESS_CIR="an optional check failed" expect "ci: a nameless unfinished-result check is red, not green" 0 'unnamed check' wait-ci.sh "${C[@]}"
+view "[$ok,$(cr lint CI COMPLETED UNKNOWN)]"; HARNESS_OC=red HARNESS_CIR="an optional check failed" expect "ci: a completed optional check with an unfamiliar conclusion is red" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
+view "[$ok,$(cr lint CI COMPLETED NEUTRAL)]"; HARNESS_OC=green expect "ci: green, an optional check may be neutral" 0 '"outcome":"green"' wait-ci.sh "${C[@]}"
+view "[$ok,{\"__typename\":\"StatusContext\",\"context\":\"deploy\",\"state\":\"SUCCESS\"}]"; HARNESS_OC=green expect "ci: green, an optional commit status may be SUCCESS" 0 '"outcome":"green"' wait-ci.sh "${C[@]}"
+view "[$ok,{\"__typename\":\"StatusContext\",\"context\":\"deploy\",\"state\":\"WEIRD\"}]"; HARNESS_OC=red expect "ci: an optional commit status in an unfamiliar state is red" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
 view "[$ok,$(cr lint CI COMPLETED FAILURE)]"; HARNESS_OC=red HARNESS_CIR="an optional check failed" expect "ci: only an optional check failing says so" 0 '"ci_result":"an optional check failed"' wait-ci.sh "${C[@]}"
 
 echo "## the guard follows what the checkout changed, not the moving base"

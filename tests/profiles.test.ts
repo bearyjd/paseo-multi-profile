@@ -71,6 +71,12 @@ describe("the Recent limit", () => {
     expect(schema(activeSettings).safeParse({ active: "work", recentLimit: 101 }).success).toBe(true);
   });
 
+  it("is its own device document", () => {
+    expect(recentSettings.id).toBe("recent");
+    expect(recentSettings.id).not.toBe(activeSettings.id);
+    expect(recentSettings.scope).toBe("device");
+  });
+
   it("is not a field of the document a 0.2.1 client rewrites", () => {
     expect(Object.keys(schema(activeSettings).parse({}))).not.toContain("recentLimit");
   });

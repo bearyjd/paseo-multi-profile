@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Hides credentials in URLs (https://token@host) before text reaches the run history.
-redact() { sed -u -E 's#(https?://)[^/@[:space:]]+@#\1***@#g'; }
+redact() { sed -u -E 's#((https?|ssh)://)[^/@[:space:]]+@#\1***@#gI'; }
 
 # Everything any command writes to stderr (git fetch, gh, paseo ...) goes through redact, so a
 # credential in a URL never reaches the run history. Stdout, which carries the result JSON, is untouched.
@@ -59,7 +59,7 @@ clip() {
 # string values hidden, an empty outcome left out).
 _final_line() {
   jq -cn --arg outcome "$1" --arg summary "$2" --argjson outputs "$3" \
-    '{summary: $summary, outputs: ($outputs | walk(if type == "string" then gsub("(?<scheme>https?://)[^/@\\s]+@"; "\(.scheme)***@") else . end))}
+    '{summary: $summary, outputs: ($outputs | walk(if type == "string" then gsub("(?<scheme>(https?|ssh)://)[^/@\\s]+@"; "\(.scheme)***@"; "i") else . end))}
      + (if $outcome == "" then {} else {outcome: $outcome} end)'
 }
 
@@ -205,7 +205,8 @@ _url_repo() {
     eval "$restore"
     return 1
   fi
-  [ "${repo%.git}" = "" ] || repo=${repo%.git}
+  # The .git suffix is case-insensitive like in parseRepo; a repository named just ".git" stays.
+  if [ "${#repo}" -gt 4 ] && [ "$(_lower "${repo: -4}")" = .git ]; then repo=${repo:0:${#repo}-4}; fi
   printf '%s/%s' "$owner" "$repo"
 }
 
