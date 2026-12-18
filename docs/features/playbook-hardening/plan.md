@@ -8,6 +8,7 @@ None of the playbooks has had a real run yet. Everything below was reasoned from
 
 ## Status
 
+- S9 is new: it holds what the six reviews of release PR 40 left open.
 - S1 to S7 are implemented and merged in PR 38 (`2766160`). Its own Codex review (head `8be751d`) found 15 more objections. They are slice S8 below. A comprehensive fix of all 15 is on `fix/playbook-hardening-2`.
 - The workflow-path check planned in S6 (#12) was dropped in PR 38 because it caused three regressions of its own. The required check is matched by display name and workflow name, and the limit is stated in `ship.yaml`.
 
@@ -104,6 +105,33 @@ The order puts the tests first, because every later slice depends on trustworthy
 | 15 | The harness breaks when git's path has spaces. `harness.sh:14,26`, `playbooks.test` wrappers | Quote every embedded path. A test runs git through a symlink in a directory with a space |
 
 Every row gets a failing case first and a mutation check after the fix, as in the other slices.
+
+### S9. Findings left open by the reviews of release PR 40 (merged as `4353cac`, tagged `v0.3.0`)
+
+Six Codex passes ran on PR 40 (heads `2bb32e7`, `e9f1b0f`, `93cb057`, `600c64b`, `c86ce37`, `51bc4f1`). The plugin code and the CI audit came out clean. PR 40 also fixed, in the playbooks: the tag step now takes `approved_repo` and the merge commit, a finished check with no conclusion or an unfamiliar one is not green, URL credentials are hidden before check names are cut, the shell URL parser matches the JavaScript one, and prepare and preflight read `refs/remotes/origin/main`. What the passes left open, none of it reproduced by a real run:
+
+| # | Problem | Fix | Check |
+| --- | --- | --- | --- |
+| 1 | Ship snapshot and ship preflight still use the bare `origin/main`: a local tag of that name can hide earlier commits from the approval and the secret scan. `snapshot.sh:11,15-16,43-46`, `ship-preflight.sh:11-15` | Fetch `+refs/heads/main:refs/remotes/origin/main` with `--no-tags` and read the full ref, as release prepare does | Case: a local tag `origin/main` on an intermediate commit. The scan must still see every commit |
+| 2 | Ship publish pushes missing annotated tags with `push.followTags=true`; a version tag would start the stable release workflow. `publish.sh:52-53` | `git -c push.followTags=false push --no-follow-tags`, as `release.mjs` does | Case: config sets followTags and a local annotated `v9.9.9` is an ancestor. It must not be pushed |
+| 3 | The release tag step runs the checkout's `scripts/release.mjs` and helpers after approval without the integrity check prepare makes. `release-tag.sh:8-15`, `release-prepare.sh:50-57` | Run the same guard (scripts, package files equal the audited main) before the tag step imports anything | Case: `scripts/lib/*.mjs` edited while the gates wait. The tag step must refuse |
+| 4 | `wait-release.sh` rediscovers origin and can report another repository's release. `release.yaml:181-187`, `wait-release.sh:5-16` | Pass `approved_repo` and the merge commit and compare, as the tag step does now | Case: origin repointed after tagging. Refuse |
+| 5 | A restart after the local release commit and before the push cannot complete: fresh prepare refuses the existing local branch. `release-prepare.sh:37-48,167-173,193-199` (S8 #8 planned this recovery) | Verify S8 #8 was built: recover a local `release/vX` of the requested version, push it with `--no-follow-tags`, open the PR | Case: kill prepare after the commit, rerun. It must adopt |
+| 6 | Recovery switches away from any clean branch matching a shell glob, so `release/v1foo.2bar.3x` qualifies. `release-prepare.sh:37-46` | Match `^release/v[0-9]+\.[0-9]+\.[0-9]+$` and the requested version | Case: the odd name with the right parent. Refuse |
+| 7 | A change that was staged and then undone in the working tree passes the prepare guard, because it compares the working tree with the commit. `release-prepare.sh:54-57` | Add `git diff --cached --quiet "$main_sha"` and compare the index, not only the tree | Case: stage an edit to `scripts/lib/changelog.mjs`, restore the file. Refuse |
+| 8 | A resumed prepare (adopt, or open a PR for a pushed branch) does not re-check main afterwards. `release-prepare.sh:149-162,168-190` | Call `main_unchanged` after both resumed paths | Case: main moves during the resumed step |
+| 9 | The undo printed when the push itself fails is `git switch main && git branch -D vX`, unconditional. `release-commands.mjs:249-258` | Guard it with the SHA of this run's commit, as the post-verification undo is | Case: a newer commit on the local branch must survive the undo |
+| 10 | The lease in the undo uses the branch tip read right after prepare returns, not the commit prepare made. `release-prepare.sh:205-211` | Have `release.mjs prepare` print the commit it made and use that | Case: branch advanced between prepare and the read |
+| 11 | `release-preflight.sh` fetches version tags with an explicit refspec but git still auto-follows other tags reachable from main. `release-preflight.sh:10-11` | Add `--no-tags` | Case: a non-version tag on main's history stays out of the checkout |
+| 12 | The release workflow looks back 200 releases for the previous stable one, preflight paginates. `release.yml:63-72`, `release-preflight.sh:22-39` | Paginate in the workflow too, or pass the last tag from preflight | Case: 250 newer drafts before the last stable release |
+| 13 | A live-test tag that moved to another commit already on main is accepted because the mismatch falls through to branch containment. `lib.sh:274-300` | Refuse a moved tag whatever the branch test says | Case: tag moved from A to B, both on main |
+| 14 | `die` cuts 1500 bytes before JSON encoding; 700 U+0001 characters expand sixfold and the line can pass 4000. `lib.sh:103-108,168` | Cut after encoding, or strip control characters first | Case: 700 U+0001 in a failure message |
+| 15 | The CI predicate treats an object with `__typename` of an unknown kind and a SUCCESS state as a passed optional check, and a nameless successful check is also accepted. `ci-lib.sh:19-27,34-35` | Decide whether to require a known `__typename` for optional entries. Keep the named-failure rules | Case: `{"__typename":"NewKind","state":"SUCCESS"}` |
+| 16 | The changed-files guard covers only `playbooks/`, `paseo.json`, `package.json`, `package-lock.json` and `tests/`; branch code under `client/` etc. is not compared with main. `lib.sh:166,179-182` | Decide: widen the path list or keep it and state the limit (the changelog now says the list) | Case: main removes code from `client/` while the branch keeps it |
+| 17 | The 1000-open-PR limit counts only pull requests targeting `main`. `release-prepare.sh:143-146` | Keep, and keep the changelog saying so | none |
+| 18 | The changelog's long tooling bullets keep drawing wording objections; `tests/playbooks.test.mjs:44-80` requires the same phrases there as in the playbook descriptions. Last pass: 12 wording objections (undo conditions, "every `gh` call", the already-merged CI exception, restart order, the standalone release CLI changes, changelog fence and safe-integer handling, dev-sync details, selective `ci_result` assertions) | Shorten the bullets and move the detail into `docs/`, and change the tests with them so playbook descriptions stay the pinned source | Tests pin the descriptions, the changelog links to them |
+
+Rows 1 to 4 and 7 are the ones with a security reading. Rows 5, 6, 8 to 11 and 13 to 17 are robustness. Row 18 is documentation.
 
 ## Not in this plan
 
