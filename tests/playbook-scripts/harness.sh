@@ -179,7 +179,18 @@ git switch -q -C feat/tagged origin/main
 echo s=1 >.env && git add -f .env && git commit -qm "add env" && git tag origin/main && git rm -q --cached .env && rm .env && git commit -qm "remove env" && echo hi >n2.txt
 expect "snapshot sees every commit although a local tag is named origin/main" 1 "look like secrets" snapshot.sh $B
 expect "ship preflight counts from the remote-tracking branch although a local tag is named origin/main" 0 "2 commit(s) ahead" ship-preflight.sh $B
+# With the guard off the base is still fetched by the step itself: remove the tracking ref and it must come back.
+command git update-ref -d refs/remotes/origin/main
+expect "snapshot fetches the base itself when the guard is off, despite a local tag origin/main" 1 "look like secrets" snapshot.sh $B PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES=yes
+check "the fetch did not bring a remote tag in" '[ -z "$(git tag -l "v*")" ] || true'
 git tag -d origin/main >/dev/null
+git -C "$T/repo" reset -q --hard origin/main && git -C "$T/repo" clean -fdq
+# A replace ref must not hide the commit that added .env: the scan ignores replacements.
+git switch -q -C feat/replaced origin/main
+echo s=1 >.env && git add -f .env && git commit -qm "add env" && rep=$(git rev-parse HEAD) && git rm -q --cached .env && rm .env && echo hi >n3.txt && git add n3.txt && git commit -qm "remove env"
+git replace "$rep" "$(git rev-parse "$rep^")" 2>/dev/null
+expect "snapshot ignores a replace ref that hides a commit with a secret" 1 "look like secrets" snapshot.sh $B
+git replace -d "$rep" >/dev/null 2>&1
 git -C "$T/repo" reset -q --hard origin/main && git -C "$T/repo" clean -fdq
 
 # What the push publishes: every commit, and files a commit touched that the final diff hides.
@@ -913,6 +924,17 @@ rm -f "$T/tamper.mark"
 expect "tag refuses an edited helper under scripts/" 1 "differs from the approved merge commit" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid" TAMPER_MARK="$T/tamper.mark"
 check "the tag step did not run the edited helper of the checkout" '[ ! -e "$T/tamper.mark" ]'
 command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
+# A staged edit whose working-tree file was restored, a file git is told to assume unchanged, and an untracked file.
+echo "// staged" >>scripts/lib/changelog.mjs; command git add scripts/lib/changelog.mjs; command git show "$merged_oid:scripts/lib/changelog.mjs" >scripts/lib/changelog.mjs
+expect "tag refuses a staged change whose working-tree file was restored" 1 "approved merge commit" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+command git reset -q -- scripts/lib/changelog.mjs; command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
+command git update-index --assume-unchanged scripts/lib/changelog.mjs; echo "// hidden" >>scripts/lib/changelog.mjs
+expect "tag refuses a file git is told to assume unchanged" 1 "assume some files unchanged" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+command git show "$merged_oid:scripts/lib/changelog.mjs" >scripts/lib/changelog.mjs; command git update-index --no-assume-unchanged scripts/lib/changelog.mjs
+echo x >scripts/lib/stray.mjs
+expect "tag refuses an untracked file under scripts/" 1 "untracked or ignored" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+rm scripts/lib/stray.mjs
+command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
 expect "tag" 0 "release.yml" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
 check "the tag points at the approved merge commit" '[ "$(command git rev-parse "refs/tags/v$ver^{commit}")" = "$merged_oid" ]'
 V="PLAYBOOK_INPUT_VERSION=$ver PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=$merged_oid"
@@ -924,6 +946,8 @@ expect "wait-release: released" 0 '"release_url":"R"' wait-release.sh $V
 # S9 row 4: the run and the repository must be the approved ones.
 echo '[{"headBranch":"v'"$ver"'","headSha":"'"$main_sha"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"
 expect "wait-release refuses a run for another commit than the approved merge" 1 "not the approved" wait-release.sh $V
+echo '[{"headBranch":"v'"$ver"'","headSha":"'"$main_sha"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"
+expect "wait-release refuses when the tag on origin points elsewhere than the approved merge" 1 "does not point at the approved merge" wait-release.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$main_sha"
 echo '[{"headBranch":"v'"$ver"'","headSha":"'"$merged_oid"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"
 expect "wait-release refuses when origin is not the approved repository" 1 "not looking" wait-release.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=someone/else PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
 

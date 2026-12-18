@@ -20,8 +20,7 @@ git diff --quiet "$merge_commit" -- scripts ||
   die "scripts/ differs from the approved merge commit $merge_commit (or has staged changes); refusing to run it. Check out that commit's scripts and start again"
 git diff --cached --quiet "$merge_commit" -- scripts ||
   die "scripts/ differs from the approved merge commit $merge_commit in the index; refusing to run it"
-[ -z "$(git ls-files --others -- scripts)" ] ||
-  die "untracked or ignored files under scripts/ differ from the approved merge commit $merge_commit; refusing to run them"
+paths_plain "refusing to run scripts/ that differ from the approved merge commit $merge_commit" scripts
 out=$(node scripts/release.mjs tag "$version" --commit "$merge_commit" 2>&1) || die "release tag failed:
 $(clip 1500 "$out")"
 emit "" "$(clip 1500 "$out")"

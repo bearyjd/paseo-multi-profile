@@ -14,6 +14,8 @@ origin_repo
 runs=$(gh run list --repo "$REPO" --workflow release.yml --limit 30 --json headBranch,headSha,status,conclusion,url) || not_yet "gh run list failed; retrying"
 run=$(jq -c --arg tag "$tag" '[.[] | select(.headBranch == $tag)] | first // empty' <<<"$runs")
 [ -n "$run" ] || not_yet "no Release run for $tag yet"
+tagged=$(git ls-remote origin "refs/tags/$tag^{}" | cut -f1) || die "could not read $tag from origin"
+[ "$tagged" = "$merge_commit" ] || die "$tag on origin does not point at the approved merge commit $merge_commit (it points at ${tagged:-nothing}); not reporting a release. Do not move or re-push $tag."
 [ "$(jq -r .headSha <<<"$run")" = "$merge_commit" ] || die "the Release run for $tag is not the approved merge commit $merge_commit (it ran $(jq -r .headSha <<<"$run")). Do not move or re-push $tag."
 [ "$(jq -r .status <<<"$run")" = completed ] || not_yet "Release run is $(jq -r .status <<<"$run")"
 [ "$(jq -r .conclusion <<<"$run")" = success ] || die "the Release run did not succeed: $(jq -r .url <<<"$run"). Do not move or re-push $tag."
