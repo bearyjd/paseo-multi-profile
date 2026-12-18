@@ -160,6 +160,15 @@ secret_names() {
 # code before anything is approved, so code main has since withdrawn cannot run. MODE fork compares
 # with the merge-base of HEAD and origin/BASE, so only what this checkout changed counts: use it for
 # steps that wait on long human or CI time while main moves on.
+# Fetch the base into its remote-tracking ref by full name, without tags: a local tag called
+# "origin/<base>" must never stand in for the branch in a later rev-list, merge-base or log.
+fetch_base() {
+  local base=$1
+  [[ $base =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable base: $base"
+  git fetch --quiet --no-tags origin "+refs/heads/$base:refs/remotes/origin/$base" || die "could not fetch origin/$base"
+  git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null || die "origin/$base is not a commit after the fetch"
+}
+
 scripts_unchanged() {
   local base=${1:-main} mode=${2:-strict} changed untracked ref
   case "$mode" in strict | fork) ;; *) die "unknown scripts_unchanged mode: $mode" ;; esac

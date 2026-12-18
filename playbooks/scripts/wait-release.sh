@@ -3,11 +3,18 @@
 . "$(dirname "$0")/lib.sh"
 
 version=${PLAYBOOK_INPUT_VERSION:?}
+approved_repo=${PLAYBOOK_INPUT_APPROVED_REPO:?}
+merge_commit=${PLAYBOOK_INPUT_MERGE_COMMIT:?}
 tag="v$version"
 origin_repo
-runs=$(gh run list --repo "$REPO" --workflow release.yml --limit 30 --json headBranch,status,conclusion,url) || not_yet "gh run list failed; retrying"
+# Look where the human approved, at the commit the tag step tagged, not at whatever origin says now.
+[ "$(_lower "$REPO")" = "$(_lower "$approved_repo")" ] ||
+  die "origin is now $REPO, but $approved_repo was approved; not looking at its releases"
+[[ $merge_commit =~ ^[0-9a-f]{40}$ ]] || die "the merge step reported no commit id"
+runs=$(gh run list --repo "$REPO" --workflow release.yml --limit 30 --json headBranch,headSha,status,conclusion,url) || not_yet "gh run list failed; retrying"
 run=$(jq -c --arg tag "$tag" '[.[] | select(.headBranch == $tag)] | first // empty' <<<"$runs")
 [ -n "$run" ] || not_yet "no Release run for $tag yet"
+[ "$(jq -r .headSha <<<"$run")" = "$merge_commit" ] || die "the Release run for $tag is not the approved merge commit $merge_commit (it ran $(jq -r .headSha <<<"$run")). Do not move or re-push $tag."
 [ "$(jq -r .status <<<"$run")" = completed ] || not_yet "Release run is $(jq -r .status <<<"$run")"
 [ "$(jq -r .conclusion <<<"$run")" = success ] || die "the Release run did not succeed: $(jq -r .url <<<"$run"). Do not move or re-push $tag."
 

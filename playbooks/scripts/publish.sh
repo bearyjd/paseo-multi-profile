@@ -50,7 +50,7 @@ if [ "$(git rev-parse "$sha^{tree}")" != "$tree" ]; then
   release_commit "$sha" || die "the new commit $sha is not the approved commit on $approved_head (a hook or another process changed the branch); committed locally, not pushed"
 fi
 # Push that exact commit: the branch name may have moved since the checks above.
-run_redacted git push --quiet -u origin "$sha:refs/heads/$branch" || die "git push failed"
+run_redacted git -c push.followTags=false push --quiet --no-follow-tags -u origin "$sha:refs/heads/$branch" || die "git push failed"
 
 find_prs() {
   gh pr list --repo "$REPO" --head "$branch" --base "$base" --state open --limit 100 \
