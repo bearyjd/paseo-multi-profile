@@ -25,7 +25,6 @@ import {
   recentSettings,
   DEFAULT_RECENT_LIMIT,
   resolveActive,
-  profileOf,
   profileOfKnown,
   profilesSettings,
   workspaceHistorySettings,
@@ -105,7 +104,7 @@ function WorkspaceRow({
   const [error, setError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
   if (!workspace) return null;
-  const current = profileOf(workspace.labels);
+  const current = profileOfKnown(workspace.labels, new Set(profiles.map((profile) => profile.id)));
   const labels = workspace.labels;
   const label = workspace.title ?? workspace.name;
   // react-native-web forwards onContextMenu (right click); touch uses long press.
@@ -462,14 +461,25 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     setFlush((count) => count + 1);
   }, [selectedKey]);
   const resettingHistory = useRef(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     // The history only remembers when workspaces were opened, so an unreadable document is replaced
     // by an empty one; the visits waiting in memory are then saved into it.
     if (history.status === "invalid" && !resettingHistory.current) {
       resettingHistory.current = true;
-      void history.reset().finally(() => {
-        resettingHistory.current = false;
-      });
+      // A failed reset is tried again after a pause, not as soon as the host reports a new document.
+      const done = (ok: boolean) => {
+        if (ok) {
+          resettingHistory.current = false;
+          return;
+        }
+        resetTimer.current = setTimeout(() => {
+          resetTimer.current = null;
+          resettingHistory.current = false;
+          setFlush((count) => count + 1);
+        }, 5000);
+      };
+      void history.reset().then(done, () => done(false));
       return;
     }
     if (history.status === "error") {
@@ -509,6 +519,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     () => () => {
       if (retryTimer.current) clearTimeout(retryTimer.current);
       retryTimer.current = null;
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = null;
     },
     [],
   );

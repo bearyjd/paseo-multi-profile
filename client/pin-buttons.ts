@@ -52,6 +52,10 @@ export function startPinButtons(client: PluginClientContext): () => void {
     const current = ++generation;
     try {
       await loadPages(first, current);
+    } catch (error) {
+      // A newer snapshot replaced this one while its page request was failing: not news about the subscription.
+      if (stopped || current !== generation) return;
+      throw error;
     } finally {
       if (current === generation) {
         loading = false;

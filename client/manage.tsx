@@ -18,7 +18,7 @@ import {
   parseEnv,
   profileIdsInUse,
   profileLabel,
-  profileOf,
+  profileOfKnown,
   profilesEqual,
   profilesSettings,
   uniqueProfileId,
@@ -75,7 +75,7 @@ function AssignRow({
   const paseo = usePaseo();
   const [error, setError] = useState<string | null>(null);
   if (!workspace) return null;
-  const current = profileOf(workspace.labels);
+  const current = profileOfKnown(workspace.labels, new Set(profiles.map((profile) => profile.id)));
   const labels = workspace.labels;
 
   async function assign(next: string | null) {

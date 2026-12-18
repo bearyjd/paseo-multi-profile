@@ -69,6 +69,32 @@ describe("header pin buttons", () => {
 });
 
 describe("header pin button recovery", () => {
+  it("ignores a page failure that surfaces after a replacement snapshot was applied", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const host = fake();
+      const list = host.client.paseo.workspaces.list;
+      const working = list.getMockImplementation()!;
+      let rejectPage: (reason: unknown) => void = () => {};
+      list.mockImplementation((options: any) =>
+        options.subscribe ? working(options) : new Promise((_, reject) => (rejectPage = reject)),
+      );
+      startPinButtons(host.client);
+      await settle();
+      host.snapshot(["a"], "next");
+      await settle();
+      // The replacement arrives in the same turn as the rejection, before the outer catch runs.
+      rejectPage(new Error("timeout"));
+      host.snapshot(["a", "c"], null);
+      await settle();
+      expect([...host.live.keys()].sort()).toEqual(["a", "c"]);
+      expect(host.release).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("ignores the failure of a page request that a newer snapshot replaced", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -172,5 +198,14 @@ describe("visit queue ties", () => {
     expect(queue.size).toBe(100);
     expect(queue.has("w100")).toBe(true);
     expect(queue.has("w0")).toBe(false);
+  });
+});
+
+describe("visit ties against the saved history", () => {
+  it("keeps a new visit that ties with 100 saved ones", () => {
+    const saved = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`s${i}`, 5]));
+    const merged = mergeVisits(saved, [["fresh", 5]]);
+    expect(Object.keys(merged)).toHaveLength(100);
+    expect(merged.fresh).toBe(5);
   });
 });

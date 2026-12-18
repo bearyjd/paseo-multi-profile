@@ -7,7 +7,10 @@ export function mergeVisits(
 ): Record<string, number> {
   const merged = new Map(Object.entries(openedAt));
   for (const [key, time] of visits) merged.set(key, Math.max(time, merged.get(key) ?? 0));
-  return Object.fromEntries([...merged].sort(([, a], [, b]) => b - a).slice(0, MAX_RECENT_WORKSPACES));
+  // Saved visits come first and unsaved ones after: of equal times the later arrival is the newer.
+  const ranked = [...merged].map((entry, order) => ({ entry, order }));
+  ranked.sort((a, b) => b.entry[1] - a.entry[1] || b.order - a.order);
+  return Object.fromEntries(ranked.slice(0, MAX_RECENT_WORKSPACES).map(({ entry }) => entry));
 }
 
 /**
