@@ -85,6 +85,15 @@ export function profileOf(labels: readonly string[]): string | null {
   return found ? found.slice(PROFILE_LABEL_PREFIX.length) : null;
 }
 
+/** The first profile among the labels that is still in `known`, or null: a deleted profile's label is skipped. */
+export function profileOfKnown(labels: readonly string[], known: ReadonlySet<string>): string | null {
+  for (const label of profileLabelsOf(labels)) {
+    const id = label.slice(PROFILE_LABEL_PREFIX.length);
+    if (known.has(id)) return id;
+  }
+  return null;
+}
+
 /** Every `profile:<id>` label on a workspace. More than one means two clients assigned at once. */
 export function profileLabelsOf(labels: readonly string[]): string[] {
   return labels.filter((label) => label.startsWith(PROFILE_LABEL_PREFIX));

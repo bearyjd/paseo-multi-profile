@@ -26,6 +26,7 @@ import {
   DEFAULT_RECENT_LIMIT,
   resolveActive,
   profileOf,
+  profileOfKnown,
   profilesSettings,
   workspaceHistorySettings,
   type Profile,
@@ -167,7 +168,7 @@ function WorkspaceRow({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Open workspace ${label}, ${workspace.indicatorLabel}`}
+          accessibilityLabel={`Open workspace ${label}${workspace.indicatorLabel ? `, ${workspace.indicatorLabel}` : ""}`}
           style={{ flex: 1, minWidth: 0, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 6 }}
           onPress={() => navigation.openWorkspace(reference)}
           onLongPress={() => openMenu()}
@@ -460,7 +461,17 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     queueVisit(unsavedVisits, selectedKey, Date.now());
     setFlush((count) => count + 1);
   }, [selectedKey]);
+  const resettingHistory = useRef(false);
   useEffect(() => {
+    // The history only remembers when workspaces were opened, so an unreadable document is replaced
+    // by an empty one; the visits waiting in memory are then saved into it.
+    if (history.status === "invalid" && !resettingHistory.current) {
+      resettingHistory.current = true;
+      void history.reset().finally(() => {
+        resettingHistory.current = false;
+      });
+      return;
+    }
     if (history.status === "error") {
       // A failed read is not retried by the host, so ask again later.
       retryTimer.current ??= setTimeout(() => {
@@ -523,6 +534,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     () => (profileState.status === "ready" ? profileState.values.profiles : []),
     [profileState],
   );
+  const knownProfileIds = useMemo(() => new Set(profiles.map((profile) => profile.id)), [profiles]);
   // A device may still point at a profile another device has since removed.
   const active = resolveActive(
     activeState.status === "ready" ? activeState.values.active : ALL_PROFILES,
@@ -580,7 +592,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   });
   const assignments = useWorkspaces({
     where: (workspace) => !workspace.background,
-    groupBy: (workspace) => profileOf(workspace.labels) ?? UNASSIGNED,
+    groupBy: (workspace) => profileOfKnown(workspace.labels, knownProfileIds) ?? UNASSIGNED,
   });
   const everything = useWorkspaces();
   const sections = useMemo(

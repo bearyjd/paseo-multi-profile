@@ -982,6 +982,9 @@ view "[$ok]"; jq '.state = "MERGED"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v
 HARNESS_OC=green HARNESS_CIR="pull request already merged, checks not examined" expect "ci: an already merged PR is told apart from a verified green one" 0 'already merged, checks not examined' wait-ci.sh "${C[@]}"
 
 view "[$ok,{\"name\":\"\",\"status\":\"COMPLETED\",\"conclusion\":null}]"; HARNESS_OC=red HARNESS_CIR="an optional check failed" expect "ci: a nameless unfinished-result check is red, not green" 0 'unnamed check' wait-ci.sh "${C[@]}"
+longtok=$(printf 't%.0s' $(seq 1 120))
+view "[$ok,$(cr "HTTPS://user:${longtok}@github.com/o/r.git" "" COMPLETED FAILURE)]"; HARNESS_OC=red expect "ci: a failed check named like a URL with a long token keeps the token out of the summary" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
+check "that summary holds no part of the token" '! grep -q "ttttttttt" <<<"$last"'
 view "[$ok,$(cr lint CI COMPLETED UNKNOWN)]"; HARNESS_OC=red HARNESS_CIR="an optional check failed" expect "ci: a completed optional check with an unfamiliar conclusion is red" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
 view "[$ok,$(cr lint CI COMPLETED NEUTRAL)]"; HARNESS_OC=green expect "ci: green, an optional check may be neutral" 0 '"outcome":"green"' wait-ci.sh "${C[@]}"
 view "[$ok,{\"__typename\":\"StatusContext\",\"context\":\"deploy\",\"state\":\"SUCCESS\"}]"; HARNESS_OC=green expect "ci: green, an optional commit status may be SUCCESS" 0 '"outcome":"green"' wait-ci.sh "${C[@]}"

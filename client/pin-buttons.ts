@@ -15,6 +15,8 @@ export function startPinButtons(client: PluginClientContext): () => void {
   const buttons = new Map<string, Button>();
   /** Ids updated while later pages load; those pages are older than the update. */
   let touched = new Set<string>();
+  /** True while pages of a snapshot load; only then must updates be remembered. */
+  let loading = false;
   let generation = 0;
   let stopped = false;
 
@@ -48,7 +50,19 @@ export function startPinButtons(client: PluginClientContext): () => void {
   /** A snapshot is the first page, delivered again after every reconnect. */
   async function load(first: { entries: Entry[]; pageInfo: { nextCursor: string | null } }) {
     const current = ++generation;
+    try {
+      await loadPages(first, current);
+    } finally {
+      if (current === generation) {
+        loading = false;
+        touched = new Set();
+      }
+    }
+  }
+
+  async function loadPages(first: { entries: Entry[]; pageInfo: { nextCursor: string | null } }, current: number) {
     touched = new Set();
+    loading = true;
     const seen = new Set<string>();
     let page = first;
     for (;;) {
@@ -83,6 +97,8 @@ export function startPinButtons(client: PluginClientContext): () => void {
     if (stopped || retry) return;
     attempt++;
     generation++;
+    loading = false;
+    touched = new Set();
     release();
     release = () => {};
     retry = setTimeout(() => {
@@ -116,7 +132,7 @@ export function startPinButtons(client: PluginClientContext): () => void {
             if (stale() || message.type !== "workspace_update") return;
             const update = message.payload;
             const id = update.kind === "upsert" ? update.workspace.id : update.id;
-            touched.add(id);
+            if (loading) touched.add(id);
             if (update.kind === "upsert") apply(update.workspace);
             else drop(id);
           },

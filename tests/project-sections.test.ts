@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { projectSections, removalMessage } from "../client/project-sections";
+import { profileOfKnown } from "../shared/profiles";
 import { ALL_PROFILES, PINNED_WORKSPACES, RECENT_WORKSPACES, UNASSIGNED } from "../shared/profiles";
 
 const profiles = [{ id: "home", name: "Home" }, { id: "work", name: "Work" }];
@@ -36,7 +37,7 @@ describe("removalMessage", () => {
   it("states the grouping rule on success", () => {
     const text = removalMessage(2, 0);
     expect(text).toContain("Cleared the profile label from 2 workspace(s)");
-    expect(text).toContain("profile of its other workspaces");
+    expect(text).toContain("profile its other workspaces carry");
     expect(text).toContain("Unassigned when none has one");
   });
   it("says a failed label is ignored, not that it still groups", () => {
@@ -50,5 +51,16 @@ describe("removalMessage", () => {
     const a = group("p", [workspace("1"), workspace("2")]);
     const sections = projectSections([a], [group("home", [workspace("1")]), group("work", [workspace("2")])], kept, ALL_PROFILES, true);
     expect(sections.map(section => section.id)).toEqual(["work"]);
+  });
+});
+
+describe("a workspace that carries a removed and a live profile", () => {
+  it("belongs to the live one", () => {
+    const known = new Set(["work"]);
+    expect(profileOfKnown(["profile:home", "profile:work"], known)).toBe("work");
+    expect(profileOfKnown(["profile:home"], known)).toBeNull();
+  });
+  it("names the Multiple profiles section in its message", () => {
+    expect(removalMessage(1, 0)).toContain("Multiple profiles");
   });
 });

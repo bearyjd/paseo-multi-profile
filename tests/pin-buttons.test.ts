@@ -164,3 +164,13 @@ describe("visit history", () => {
     expect(merged.w0).toBeUndefined();
   });
 });
+
+describe("visit queue ties", () => {
+  it("keeps the later arrival when 101 visits share one time", () => {
+    const queue = new Map<string, number>();
+    for (let i = 0; i < 101; i++) queueVisit(queue, `w${i}`, 5);
+    expect(queue.size).toBe(100);
+    expect(queue.has("w100")).toBe(true);
+    expect(queue.has("w0")).toBe(false);
+  });
+});

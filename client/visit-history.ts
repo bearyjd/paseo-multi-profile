@@ -21,9 +21,11 @@ export function queueVisit(queue: Map<string, number>, key: string, time: number
   queue.delete(key);
   queue.set(key, time);
   if (queue.size <= MAX_RECENT_WORKSPACES) return;
-  const newest = [...queue].sort(([, a], [, b]) => b - a).slice(0, MAX_RECENT_WORKSPACES);
-  queue.clear();
-  for (const [k, t] of newest) queue.set(k, t);
+  // Insertion order is arrival order: of equal times the later arrival is the newer.
+  const ranked = [...queue].map((entry, order) => ({ entry, order }));
+  ranked.sort((a, b) => b.entry[1] - a.entry[1] || b.order - a.order);
+  const keep = new Set(ranked.slice(0, MAX_RECENT_WORKSPACES).map(({ entry }) => entry[0]));
+  for (const key of [...queue.keys()]) if (!keep.has(key)) queue.delete(key);
 }
 
 /** The history the sidebar shows: the saved one when readable, plus visits not saved yet. */

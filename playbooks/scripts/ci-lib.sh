@@ -40,9 +40,10 @@ ci_eval() {
   if [ "$(jq '.missing | length' <<<"$verdict")" -ne 0 ]; then
     CI_STATE=pending; CI_DETAIL="waiting for required check(s): $(clip 300 "$(jq -r '.missing | join(", ")' <<<"$verdict")")"; return 0
   fi
-  # Names are cut at 80 characters, 300 in all: a matrix can fail dozens of jobs.
+  # Names are cut at 80 characters, 300 in all: a matrix can fail dozens of jobs. Credentials in a URL are hidden
+  # before the cut, or a name cut between the token and its @ would keep the token.
   bad=$(jq -r '(.failed + .required_not_success) | unique as $u | ($u | length) as $n
-    | ([$u[] | gsub("[[:cntrl:]]"; "?") | .[0:80]] | reduce .[] as $x ({s: "", k: 0}; if (.s | length) + ($x | length) + 2 <= 300 then {s: (if .s == "" then $x else .s + ", " + $x end), k: (.k + 1)} else . end)) as $r
+    | ([$u[] | gsub("[[:cntrl:]]"; "?") | gsub("(?<s>(https?|ssh)://)[^/@\\s]+@"; "\(.s)***@"; "i") | .[0:80]] | reduce .[] as $x ({s: "", k: 0}; if (.s | length) + ($x | length) + 2 <= 300 then {s: (if .s == "" then $x else .s + ", " + $x end), k: (.k + 1)} else . end)) as $r
     | $r.s + (if $r.k < $n then " (and \($n - $r.k) more)" else "" end)' <<<"$verdict")
   # Decided on the count of failed entries, never on the text of their names.
   if [ "$(jq '(.failed + .required_not_success) | length' <<<"$verdict")" -gt 0 ]; then
