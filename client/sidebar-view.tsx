@@ -13,7 +13,7 @@ import * as pluginUi from "@getpaseo/plugin/client/ui";
 import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { projectSections } from "./project-sections";
-import { mergeVisits, unsavedVisits } from "./visit-history";
+import { displayedHistory, mergeVisits, queueVisit, unsavedVisits } from "./visit-history";
 import { assignProfile } from "./assign";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
@@ -22,8 +22,10 @@ import {
   RECENT_WORKSPACES,
   UNASSIGNED,
   activeSettings,
+  recentSettings,
+  DEFAULT_RECENT_LIMIT,
   resolveActive,
-  profileOf,
+  profileOfKnown,
   profilesSettings,
   workspaceHistorySettings,
   type Profile,
@@ -102,7 +104,7 @@ function WorkspaceRow({
   const [error, setError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
   if (!workspace) return null;
-  const current = profileOf(workspace.labels);
+  const current = profileOfKnown(workspace.labels, new Set(profiles.map((profile) => profile.id)));
   const labels = workspace.labels;
   const label = workspace.title ?? workspace.name;
   // react-native-web forwards onContextMenu (right click); touch uses long press.
@@ -165,7 +167,7 @@ function WorkspaceRow({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Open workspace ${label}, ${workspace.indicatorLabel}`}
+          accessibilityLabel={`Open workspace ${label}${workspace.indicatorLabel ? `, ${workspace.indicatorLabel}` : ""}`}
           style={{ flex: 1, minWidth: 0, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 6 }}
           onPress={() => navigation.openWorkspace(reference)}
           onLongPress={() => openMenu()}
@@ -448,16 +450,38 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const profileState = useSettings(profilesSettings);
   const activeState = useSettings(activeSettings);
   const history = useSettings(workspaceHistorySettings);
+  const recentState = useSettings(recentSettings);
   const flushing = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [flush, setFlush] = useState(0);
   const selectedKey = props.active.workspace?.key ?? null;
   useEffect(() => {
     if (!selectedKey) return;
-    unsavedVisits.set(selectedKey, Date.now());
+    queueVisit(unsavedVisits, selectedKey, Date.now());
     setFlush((count) => count + 1);
   }, [selectedKey]);
+  const resettingHistory = useRef(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
+    // The history only remembers when workspaces were opened, so an unreadable document is replaced
+    // by an empty one; the visits waiting in memory are then saved into it.
+    if (history.status === "invalid" && !resettingHistory.current) {
+      resettingHistory.current = true;
+      // A failed reset is tried again after a pause, not as soon as the host reports new settings.
+      const done = (ok: boolean) => {
+        if (ok) {
+          resettingHistory.current = false;
+          return;
+        }
+        resetTimer.current = setTimeout(() => {
+          resetTimer.current = null;
+          resettingHistory.current = false;
+          setFlush((count) => count + 1);
+        }, 5000);
+      };
+      void history.reset().then(done, () => done(false));
+      return;
+    }
     if (history.status === "error") {
       // A failed read is not retried by the host, so ask again later.
       retryTimer.current ??= setTimeout(() => {
@@ -495,16 +519,22 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     () => () => {
       if (retryTimer.current) clearTimeout(retryTimer.current);
       retryTimer.current = null;
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = null;
     },
     [],
   );
-  const openedAt = history.status === "ready" ? history.values.openedAt : undefined;
+  // Visits not saved yet count too, or a failing save would hide what was just opened.
+  const openedAt = useMemo(
+    () => displayedHistory(history, unsavedVisits),
+    [history, flush],
+  );
   const recent = useWorkspaces({
     where: (workspace) =>
-      !workspace.background && (!!workspace.lastPromptAt || !!openedAt?.[workspace.ref.key]),
+      !workspace.background && (!!workspace.lastPromptAt || !!openedAt[workspace.ref.key]),
     orderBy: (a, b) => {
       const time = (workspace: typeof a) =>
-        Math.max(openedAt?.[workspace.ref.key] ?? 0, Date.parse(workspace.lastPromptAt ?? "") || 0);
+        Math.max(openedAt[workspace.ref.key] ?? 0, Date.parse(workspace.lastPromptAt ?? "") || 0);
       return time(b) - time(a) || a.ref.key.localeCompare(b.ref.key);
     },
   });
@@ -516,6 +546,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     () => (profileState.status === "ready" ? profileState.values.profiles : []),
     [profileState],
   );
+  const knownProfileIds = useMemo(() => new Set(profiles.map((profile) => profile.id)), [profiles]);
   // A device may still point at a profile another device has since removed.
   const active = resolveActive(
     activeState.status === "ready" ? activeState.values.active : ALL_PROFILES,
@@ -573,7 +604,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   });
   const assignments = useWorkspaces({
     where: (workspace) => !workspace.background,
-    groupBy: (workspace) => profileOf(workspace.labels) ?? UNASSIGNED,
+    groupBy: (workspace) => profileOfKnown(workspace.labels, knownProfileIds) ?? UNASSIGNED,
   });
   const everything = useWorkspaces();
   const sections = useMemo(
@@ -601,7 +632,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
 
   const workspaceList =
     active === RECENT_WORKSPACES
-      ? recent.slice(0, activeState.values.recentLimit)
+      ? recent.slice(0, recentState.status === "ready" ? recentState.values.limit : DEFAULT_RECENT_LIMIT)
       : active === PINNED_WORKSPACES
         ? pinned
         : null;

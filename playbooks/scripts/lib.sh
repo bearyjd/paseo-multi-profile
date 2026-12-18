@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Hides credentials in URLs (https://token@host) before text reaches the run history.
-redact() { sed -u -E 's#(https?://)[^/@[:space:]]+@#\1***@#g'; }
+redact() { sed -u -E 's#((https?|ssh)://)[^/@[:space:]]+@#\1***@#gI'; }
 
 # Everything any command writes to stderr (git fetch, gh, paseo ...) goes through redact, so a
 # credential in a URL never reaches the run history. Stdout, which carries the result JSON, is untouched.
@@ -59,7 +59,7 @@ clip() {
 # string values hidden, an empty outcome left out).
 _final_line() {
   jq -cn --arg outcome "$1" --arg summary "$2" --argjson outputs "$3" \
-    '{summary: $summary, outputs: ($outputs | walk(if type == "string" then gsub("(?<scheme>https?://)[^/@\\s]+@"; "\(.scheme)***@") else . end))}
+    '{summary: $summary, outputs: ($outputs | walk(if type == "string" then gsub("(?<scheme>(https?|ssh)://)[^/@\\s]+@"; "\(.scheme)***@"; "i") else . end))}
      + (if $outcome == "" then {} else {outcome: $outcome} end)'
 }
 
@@ -188,15 +188,25 @@ Review them, then start the run again with allow_script_changes=yes, or update t
 _lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # _url_repo URL: prints owner/repo of a GitHub URL, the same URLs scripts/lib/release-core.mjs parseRepo
-# accepts (https://[userinfo@]github.com/o/r[.git] or git@github.com:o/r[.git]; the userinfo is
-# never printed). Fails, printing nothing, for anything else.
+# accepts: https://[userinfo@]github.com[:443]/o/r[.git][/], ssh://[user@]github.com[:port]/o/r[.git][/]
+# or git@github.com:o/r[.git][/]. The host is matched without regard to case; the userinfo is
+# never printed. Fails, printing nothing, for anything else. tests/playbook-scripts.test.mjs checks
+# that both parsers agree on one list of URLs.
 _url_repo() {
-  local url=$1 owner repo
+  local url=$1 owner repo restore
   url=${url#"${url%%[![:space:]]*}"}
   url=${url%"${url##*[![:space:]]}"}
-  [[ $url =~ ^(https://([^/@[:space:]]*@)?github\.com/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] || return 1
-  owner=${BASH_REMATCH[3]} repo=${BASH_REMATCH[4]}
-  [ "${repo%.git}" = "" ] || repo=${repo%.git}
+  restore=$(shopt -p nocasematch) || true
+  shopt -s nocasematch
+  if [[ $url =~ ^(https://([^/@[:space:]?#]*@)?github\.com(:443)?/|ssh://([^/@[:space:]?#]+@)?github\.com(:[0-9]+)?/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$ ]]; then
+    owner=${BASH_REMATCH[6]} repo=${BASH_REMATCH[7]}
+    eval "$restore"
+  else
+    eval "$restore"
+    return 1
+  fi
+  # The .git suffix is case-insensitive like in parseRepo; a repository named just ".git" stays.
+  if [ "${#repo}" -gt 4 ] && [ "$(_lower "${repo: -4}")" = .git ]; then repo=${repo:0:${#repo}-4}; fi
   printf '%s/%s' "$owner" "$repo"
 }
 

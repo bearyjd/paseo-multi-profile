@@ -15,6 +15,8 @@ export function startPinButtons(client: PluginClientContext): () => void {
   const buttons = new Map<string, Button>();
   /** Ids updated while later pages load; those pages are older than the update. */
   let touched = new Set<string>();
+  /** True while pages of a snapshot load; only then must updates be remembered. */
+  let loading = false;
   let generation = 0;
   let stopped = false;
 
@@ -46,9 +48,28 @@ export function startPinButtons(client: PluginClientContext): () => void {
   };
 
   /** A snapshot is the first page, delivered again after every reconnect. */
-  async function load(first: { entries: Entry[]; pageInfo: { nextCursor: string | null } }) {
+  async function load(
+    first: { entries: Entry[]; pageInfo: { nextCursor: string | null } },
+    onError: (error: unknown) => void,
+  ) {
     const current = ++generation;
+    try {
+      await loadPages(first, current);
+    } catch (error) {
+      // A newer snapshot replaced this one while its page request was failing: not news about the
+      // subscription. Decided and reported in this same step, so no replacement can slip in between.
+      if (!stopped && current === generation) onError(error);
+    } finally {
+      if (current === generation) {
+        loading = false;
+        touched = new Set();
+      }
+    }
+  }
+
+  async function loadPages(first: { entries: Entry[]; pageInfo: { nextCursor: string | null } }, current: number) {
     touched = new Set();
+    loading = true;
     const seen = new Set<string>();
     let page = first;
     for (;;) {
@@ -58,7 +79,13 @@ export function startPinButtons(client: PluginClientContext): () => void {
       }
       const cursor = page.pageInfo.nextCursor;
       if (!cursor) break;
-      page = await client.paseo.workspaces.list({ page: { limit: PAGE, cursor } });
+      try {
+        page = await client.paseo.workspaces.list({ page: { limit: PAGE, cursor } });
+      } catch (error) {
+        // A newer snapshot has replaced this one; its failure is no news about the live subscription.
+        if (stopped || current !== generation) return;
+        throw error;
+      }
       if (stopped || current !== generation) return;
     }
     for (const id of [...buttons.keys()]) {
@@ -77,6 +104,8 @@ export function startPinButtons(client: PluginClientContext): () => void {
     if (stopped || retry) return;
     attempt++;
     generation++;
+    loading = false;
+    touched = new Set();
     release();
     release = () => {};
     retry = setTimeout(() => {
@@ -104,13 +133,13 @@ export function startPinButtons(client: PluginClientContext): () => void {
         };
         unsubscribe = subscription.subscribe({
           snapshot: (snapshot) => {
-            if (!stale()) void load(snapshot).catch(failed);
+            if (!stale()) void load(snapshot, failed);
           },
           update: (message) => {
             if (stale() || message.type !== "workspace_update") return;
             const update = message.payload;
             const id = update.kind === "upsert" ? update.workspace.id : update.id;
-            touched.add(id);
+            if (loading) touched.add(id);
             if (update.kind === "upsert") apply(update.workspace);
             else drop(id);
           },

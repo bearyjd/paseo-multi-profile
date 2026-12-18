@@ -33,3 +33,17 @@ export function projectSections(
   }
   return sections.filter(section => section.groups.length > 0);
 }
+
+/**
+ * What to tell the user after a profile was removed. A label whose profile no longer exists is
+ * ignored by projectSections (it only counts labels of known profiles), so a project is shown
+ * under the profiles its other workspaces still carry, or under Unassigned when none does.
+ */
+export function removalMessage(carriers: number, failed: number): string {
+  const rule =
+    "A project shows under the profile its workspaces still carry (this one may carry another), under Multiple profiles when they carry several, or under Unassigned when none carries one.";
+  if (failed > 0) {
+    return `Removed. The profile label could not be cleared from ${failed} of ${carriers} workspace(s); the sidebar ignores it, and you can clear it from them later. ${rule}`;
+  }
+  return `Removed. Cleared the profile label from ${carriers} workspace(s). ${rule}`;
+}

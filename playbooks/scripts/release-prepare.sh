@@ -17,11 +17,13 @@ main_sha=${PLAYBOOK_INPUT_MAIN_SHA:?}
 
 # main_unchanged: origin/main and the local main checkout are both still the audited commit.
 main_unchanged() {
-  git fetch --quiet origin main || die "could not fetch origin/main"
-  [ "$(git rev-parse origin/main)" = "$main_sha" ] || return 1
+  # Into the tracking ref itself, spelled in full: a tag or branch named origin/main cannot shadow it,
+  # and a single-branch clone still updates it.
+  git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main || die "could not fetch origin/main"
+  [ "$(git rev-parse refs/remotes/origin/main)" = "$main_sha" ] || return 1
   [ "$(git rev-parse refs/heads/main)" = "$main_sha" ] || return 1
 }
-main_unchanged || die "main moved since the audit (audited $main_sha, origin/main is $(git rev-parse origin/main), local main is $(git rev-parse refs/heads/main)); start the release again"
+main_unchanged || die "main moved since the audit (audited $main_sha, origin/main is $(git rev-parse refs/remotes/origin/main), local main is $(git rev-parse refs/heads/main)); start the release again"
 
 # owner/repo of origin (refuses a different GH_REPO). Every gh call below passes it with --repo.
 origin_repo
