@@ -188,14 +188,23 @@ Review them, then start the run again with allow_script_changes=yes, or update t
 _lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # _url_repo URL: prints owner/repo of a GitHub URL, the same URLs scripts/lib/release-core.mjs parseRepo
-# accepts (https://[userinfo@]github.com/o/r[.git] or git@github.com:o/r[.git]; the userinfo is
-# never printed). Fails, printing nothing, for anything else.
+# accepts: https://[userinfo@]github.com[:443]/o/r[.git][/], ssh://[user@]github.com[:port]/o/r[.git][/]
+# or git@github.com:o/r[.git][/]. The host is matched without regard to case; the userinfo is
+# never printed. Fails, printing nothing, for anything else. tests/playbook-scripts.test.mjs checks
+# that both parsers agree on one list of URLs.
 _url_repo() {
-  local url=$1 owner repo
+  local url=$1 owner repo restore
   url=${url#"${url%%[![:space:]]*}"}
   url=${url%"${url##*[![:space:]]}"}
-  [[ $url =~ ^(https://([^/@[:space:]]*@)?github\.com/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] || return 1
-  owner=${BASH_REMATCH[3]} repo=${BASH_REMATCH[4]}
+  restore=$(shopt -p nocasematch) || true
+  shopt -s nocasematch
+  if [[ $url =~ ^(https://([^/@[:space:]?#]*@)?github\.com(:443)?/|ssh://([^/@[:space:]?#]+@)?github\.com(:[0-9]+)?/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$ ]]; then
+    owner=${BASH_REMATCH[6]} repo=${BASH_REMATCH[7]}
+    eval "$restore"
+  else
+    eval "$restore"
+    return 1
+  fi
   [ "${repo%.git}" = "" ] || repo=${repo%.git}
   printf '%s/%s' "$owner" "$repo"
 }

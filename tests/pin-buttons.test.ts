@@ -69,6 +69,32 @@ describe("header pin buttons", () => {
 });
 
 describe("header pin button recovery", () => {
+  it("ignores the failure of a page request that a newer snapshot replaced", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const host = fake();
+      const list = host.client.paseo.workspaces.list;
+      const working = list.getMockImplementation()!;
+      let rejectPage: (reason: unknown) => void = () => {};
+      list.mockImplementation((options: any) =>
+        options.subscribe ? working(options) : new Promise((_, reject) => (rejectPage = reject)),
+      );
+      startPinButtons(host.client);
+      await settle();
+      host.snapshot(["a"], "next");
+      await settle();
+      host.snapshot(["a", "c"], null);
+      await settle();
+      rejectPage(new Error("timeout"));
+      await settle();
+      expect([...host.live.keys()].sort()).toEqual(["a", "c"]);
+      expect(host.release).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each(["subscribe", "page"])("starts over after a failed %s request", async (failure) => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -103,6 +129,10 @@ describe("header pin button recovery", () => {
 describe("visit history", () => {
   it("keeps every unsaved visit and the newest time", () => {
     expect(mergeVisits({ a: 5 }, [["a", 3], ["b", 7], ["c", 8]])).toEqual({ c: 8, b: 7, a: 5 });
+  });
+
+  it("shows a visit that cannot be saved yet when the saved history is unreadable", () => {
+    expect(mergeVisits({}, [["fresh", 9]])).toEqual({ fresh: 9 });
   });
 
   it("is bounded", () => {

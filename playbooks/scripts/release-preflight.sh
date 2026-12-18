@@ -8,8 +8,8 @@ gh auth status >/dev/null 2>&1 || die "gh is not authenticated for the Paseo dae
 # owner/repo of origin (refuses a different GH_REPO); every gh call below passes --repo "$REPO".
 origin_repo
 # Version tags only: fetching all tags fails once the rolling dev-latest tag has moved.
-git fetch --quiet origin main 'refs/tags/v*:refs/tags/v*' || die "fetch failed"
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main differs from origin/main: run git pull --ff-only"
+git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main 'refs/tags/v*:refs/tags/v*' || die "fetch failed"
+[ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] || die "main differs from origin/main: run git pull --ff-only"
 [ -f scripts/release.mjs ] || die "scripts/release.mjs is missing"
 run_redacted node scripts/release.mjs lint || die "CHANGELOG.md does not pass the lint"
 
@@ -36,7 +36,7 @@ while IFS= read -r tag; do
     break
   fi
   skipped="$skipped $tag"
-done < <(git tag --list 'v[0-9]*' --merged origin/main --sort=-v:refname)
+done < <(git tag --list 'v[0-9]*' --merged refs/remotes/origin/main --sort=-v:refname)
 warning=none
 if [ -n "$skipped" ]; then
   warning="tag(s) on main with no published release, skipped:$skipped"

@@ -45,9 +45,24 @@ export const activeSettings = defineSettings({
   schema: z.object({
     active: z.string().default(ALL_PROFILES),
     showUnassigned: z.boolean().default(true),
-    recentLimit: z.number().int().min(1).max(MAX_RECENT_WORKSPACES).default(5),
     /** Collapsed tree nodes, e.g. `p:work` or `g:work:<projectKey>`. */
     collapsed: z.array(z.string()).default([]),
+  }),
+});
+
+export const DEFAULT_RECENT_LIMIT = 5;
+
+/**
+ * How many workspaces Recent shows. Its own document, not a field of \`active\`: a 0.2.1 client
+ * rewrites \`active\` without fields it does not know, and a bad value here must not stop the
+ * sidebar from reading the selected profile.
+ */
+export const recentSettings = defineSettings({
+  id: "recent",
+  scope: "device",
+  version: 1,
+  schema: z.object({
+    limit: z.number().int().min(1).max(MAX_RECENT_WORKSPACES).default(DEFAULT_RECENT_LIMIT),
   }),
 });
 

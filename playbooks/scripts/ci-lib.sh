@@ -29,7 +29,8 @@ ci_eval() {
     | {
         pending: ($all | map(select(.pending)) | length),
         missing: ($req - ($all | map(select(.real) | .name))),
-        failed: ($all | map(select((.pending | not) and (.result as $r | ["FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE"] | index($r) != null)) | .name)),
+        # A finished entry with no conclusion or state is unknown, which never counts as passed.
+        failed: ($all | map(select((.pending | not) and (.result as $r | $r == "" or (["FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE"] | index($r) != null))) | .name)),
         required_not_success: ($all | map(select(.real and (.name as $n | ($req | index($n) != null) and (.pending | not) and .result != "SUCCESS")) | .name))
       }' <<<"$pr") || { CI_STATE=pending; CI_DETAIL="could not evaluate the checks"; return 0; }
   if [ "$(jq .pending <<<"$verdict")" -ne 0 ]; then

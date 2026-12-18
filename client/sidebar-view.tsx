@@ -22,6 +22,8 @@ import {
   RECENT_WORKSPACES,
   UNASSIGNED,
   activeSettings,
+  recentSettings,
+  DEFAULT_RECENT_LIMIT,
   resolveActive,
   profileOf,
   profilesSettings,
@@ -448,6 +450,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const profileState = useSettings(profilesSettings);
   const activeState = useSettings(activeSettings);
   const history = useSettings(workspaceHistorySettings);
+  const recentState = useSettings(recentSettings);
   const flushing = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [flush, setFlush] = useState(0);
@@ -498,13 +501,17 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     },
     [],
   );
-  const openedAt = history.status === "ready" ? history.values.openedAt : undefined;
+  // Visits not saved yet count too, or a failing save would hide what was just opened.
+  const openedAt = useMemo(
+    () => mergeVisits(history.status === "ready" ? history.values.openedAt : {}, unsavedVisits),
+    [history, flush],
+  );
   const recent = useWorkspaces({
     where: (workspace) =>
-      !workspace.background && (!!workspace.lastPromptAt || !!openedAt?.[workspace.ref.key]),
+      !workspace.background && (!!workspace.lastPromptAt || !!openedAt[workspace.ref.key]),
     orderBy: (a, b) => {
       const time = (workspace: typeof a) =>
-        Math.max(openedAt?.[workspace.ref.key] ?? 0, Date.parse(workspace.lastPromptAt ?? "") || 0);
+        Math.max(openedAt[workspace.ref.key] ?? 0, Date.parse(workspace.lastPromptAt ?? "") || 0);
       return time(b) - time(a) || a.ref.key.localeCompare(b.ref.key);
     },
   });
@@ -601,7 +608,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
 
   const workspaceList =
     active === RECENT_WORKSPACES
-      ? recent.slice(0, activeState.values.recentLimit)
+      ? recent.slice(0, recentState.status === "ready" ? recentState.values.limit : DEFAULT_RECENT_LIMIT)
       : active === PINNED_WORKSPACES
         ? pinned
         : null;

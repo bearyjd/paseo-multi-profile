@@ -12,7 +12,7 @@ import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "reac
 import {
   type Profile,
   MAX_RECENT_WORKSPACES,
-  activeSettings,
+  recentSettings,
   formatEnv,
   parseEnv,
   profileIdsInUse,
@@ -133,7 +133,7 @@ function AssignRow({
 
 export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const state = useSettings(profilesSettings);
-  const sidebarSettings = useSettings(activeSettings);
+  const sidebarSettings = useSettings(recentSettings);
   const [recentLimit, setRecentLimit] = useState("");
   const paseo = usePaseo();
   const [name, setName] = useState("");
@@ -199,7 +199,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     if (sidebarSettings.status !== "ready" || !validRecentLimit) return;
     const submitted = recentLimit;
     const saved = await sidebarSettings.save(
-      { ...sidebarSettings.values, recentLimit: recentLimitValue },
+      { limit: recentLimitValue },
       sidebarSettings.revision,
     );
     // A refused save means this screen's revision is old; read the new one so Save works again.
@@ -274,8 +274,8 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     const failed = results.filter((result) => result.status === "rejected").length;
     setAddMessage(
       failed > 0
-        ? `Removed. ${failed} workspace(s) still carry the old label; they show under Unassigned.`
-        : `Removed. ${carriers.length} workspace(s) moved to Unassigned.`,
+        ? `Removed. ${failed} workspace(s) still carry the old label; they stay grouped by it until you assign them.`
+        : `Removed. Cleared the profile from ${carriers.length} workspace(s); a workspace with no other profile shows under Unassigned.`,
     );
   }
 
@@ -331,6 +331,15 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
         Assign profiles to individual workspaces. The sidebar keeps workspaces from the same project
         together.
       </Text>
+      {sidebarSettings.status !== "ready" && sidebarSettings.status !== "loading" ? (
+        <View style={styles.card}>
+          <Text style={{ color: theme.colors.foreground }}>Recent workspaces</Text>
+          <Text style={styles.muted}>The Recent setting could not be read. Other settings are unaffected.</Text>
+          <Pressable accessibilityRole="button" onPress={() => void sidebarSettings.reset()} style={styles.button}>
+            <Text style={styles.buttonText}>Reset Recent limit</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {sidebarSettings.status === "ready" ? (
         <View style={styles.card}>
           <Text style={{ color: theme.colors.foreground }}>Recent workspaces</Text>
@@ -341,7 +350,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
             accessibilityLabel="Recent workspace limit"
             inputMode="numeric"
             value={recentLimit}
-            placeholder={String(sidebarSettings.values.recentLimit)}
+            placeholder={String(sidebarSettings.values.limit)}
             placeholderTextColor={theme.colors.foregroundMuted}
             onChangeText={setRecentLimit}
             onSubmitEditing={() => void saveRecentLimit()}

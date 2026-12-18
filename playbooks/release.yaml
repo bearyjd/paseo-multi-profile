@@ -175,7 +175,7 @@ steps:
     title: Push the version tag
     needs: [tag_gate]
     script: { run: release-tag.sh }
-    inputs: [version]
+    inputs: [version, approved_repo, merge_commit]
     timeout: 5m
 
   - id: published

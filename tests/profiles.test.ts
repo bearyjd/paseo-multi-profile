@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_PROFILES,
   UNASSIGNED,
+  activeSettings,
   assignmentPlan,
+  recentSettings,
   profileIdsInUse,
   profileOf,
   resolveActive,
@@ -56,5 +58,20 @@ describe("resolveActive", () => {
   });
   it("falls back to all when the profile was removed", () => {
     expect(resolveActive("work", profiles)).toBe(ALL_PROFILES);
+  });
+});
+
+describe("the Recent limit", () => {
+  const schema = (settings: any) => settings.schema as import("zod").ZodType<any>;
+
+  it("has its own document, so a bad value cannot stop the selected profile from loading", () => {
+    expect(schema(recentSettings).safeParse({}).data).toEqual({ limit: 5 });
+    expect(schema(recentSettings).safeParse({ limit: 101 }).success).toBe(false);
+    expect(schema(recentSettings).safeParse({ limit: 0 }).success).toBe(false);
+    expect(schema(activeSettings).safeParse({ active: "work", recentLimit: 101 }).success).toBe(true);
+  });
+
+  it("is not a field of the document a 0.2.1 client rewrites", () => {
+    expect(Object.keys(schema(activeSettings).parse({}))).not.toContain("recentLimit");
   });
 });

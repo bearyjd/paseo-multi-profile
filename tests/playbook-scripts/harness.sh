@@ -423,6 +423,8 @@ for odd in '"surprise"' '42' 'null' '{}' '{"name":"mystery"}' '{"__typename":"Ne
   view "[$ok,$odd]"; expect "ci: an entry of unknown shape ($odd) next to a green required check is not green" 75 "still running" wait-ci.sh "${C[@]}"
   view "[$ok,$odd]"; expect "merge refuses an entry of unknown shape ($odd) next to a green required check" 1 "not green now" merge-pr.sh "${C[@]}"
 done
+view "[$ok,$(cr external "" COMPLETED "" "$ext")]"; HARNESS_OC=red expect "ci: a finished check run with no conclusion is unknown, so CI is not green" 0 '"outcome":"red"' wait-ci.sh "${C[@]}"
+view "[$ok,$(cr external "" COMPLETED "" "$ext")]"; expect "merge refuses a finished check run with no conclusion" 1 "not green now" merge-pr.sh "${C[@]}"
 view '["surprise"]'; expect "ci: nothing but an entry of unknown shape is not green either" 75 "still running" wait-ci.sh "${C[@]}"
 view "[$ok]"; jq 'del(.statusCheckRollup)' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"; expect "ci: a pull request without any rollup is not green" 75 "waiting for required check" wait-ci.sh "${C[@]}"
 check "the CI cases made no gh api call (the check is matched by display names, no workflow lookup)" '! grep -q "^gh api" "$FAKE/log"'
@@ -613,7 +615,10 @@ echo x >dirty; expect "preflight: dirty tree" 1 "not clean" release-preflight.sh
 expect "preflight: empty values become none" 0 '"unreleased":"none","last_tag":"none"' release-preflight.sh
 expect "preflight refuses a GH_REPO naming another repository" 1 "GH_REPO" release-preflight.sh GH_REPO=other/x
 expect "prepare refuses a GH_REPO naming another repository" 1 "GH_REPO" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$(command git rev-parse HEAD)" GH_REPO=other/x
-expect "tag refuses a GH_REPO naming another repository" 1 "GH_REPO" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 GH_REPO=other/x
+TAGIN="PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=0000000000000000000000000000000000000000"
+expect "tag refuses a GH_REPO naming another repository" 1 "GH_REPO" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 $TAGIN GH_REPO=other/x
+expect "tag refuses when origin is not the approved repository" 1 "not tagging" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 PLAYBOOK_INPUT_APPROVED_REPO=someone/else PLAYBOOK_INPUT_MERGE_COMMIT=0000000000000000000000000000000000000000
+expect "tag refuses a merge step that reported no commit" 1 "no commit id" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=unknown
 expect "wait-release refuses a GH_REPO naming another repository" 1 "GH_REPO" wait-release.sh PLAYBOOK_INPUT_VERSION=9.9.9 GH_REPO=other/x
 command git tag v0.9.0 && command git push -q origin v0.9.0
 expect "preflight: a tag without a release is skipped and reported" 0 'no published release, skipped: v0.9.0' release-preflight.sh
@@ -880,7 +885,10 @@ command git push -q origin --delete "release/v$ver" 2>/dev/null; command git -C 
 expect "prepare again from the audited main" 0 '"pr_number":7' release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$main_sha"
 command git merge -q --no-ff -m merge "release/v$ver" && command git push -q origin main
 jq -n --arg o "$(command git rev-parse HEAD)" '[{number: 7, state: "MERGED", headRefName: "release/v'"$ver"'", headRepositoryOwner: {login: "o"}, isCrossRepository: false, mergeCommit: {oid: $o}}]' >"$FAKE/merged.json"
-expect "tag" 0 "release.yml" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver"
+merged_oid=$(command git rev-parse HEAD)
+expect "tag refuses a commit other than the approved merge" 1 "package.json at" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$main_sha"
+expect "tag" 0 "release.yml" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+check "the tag points at the approved merge commit" '[ "$(command git rev-parse "refs/tags/v$ver^{commit}")" = "$merged_oid" ]'
 V=PLAYBOOK_INPUT_VERSION=$ver
 echo '[]' >"$FAKE/runs.json"; expect "wait-release: no run yet" 75 "no Release run" wait-release.sh $V
 echo '[{"headBranch":"v'"$ver"'","status":"in_progress","conclusion":"","url":"U"}]' >"$FAKE/runs.json"; expect "wait-release: running" 75 "in_progress" wait-release.sh $V

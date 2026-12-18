@@ -58,7 +58,13 @@ export function startPinButtons(client: PluginClientContext): () => void {
       }
       const cursor = page.pageInfo.nextCursor;
       if (!cursor) break;
-      page = await client.paseo.workspaces.list({ page: { limit: PAGE, cursor } });
+      try {
+        page = await client.paseo.workspaces.list({ page: { limit: PAGE, cursor } });
+      } catch (error) {
+        // A newer snapshot has replaced this one; its failure is no news about the live subscription.
+        if (stopped || current !== generation) return;
+        throw error;
+      }
       if (stopped || current !== generation) return;
     }
     for (const id of [...buttons.keys()]) {
