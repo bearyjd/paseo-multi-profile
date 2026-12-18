@@ -10,7 +10,7 @@ origin_repo
 scripts_unchanged "$base" strict
 fetch_base "$base"
 [ -z "$(git diff --name-only --diff-filter=U)" ] || die "unresolved merge conflicts"
-ahead=$(git rev-list --count "refs/remotes/origin/$base..HEAD")
+ahead=$(git rev-list --count "$FETCHED_BASE_SHA..HEAD")
 dirty=$(git status --porcelain)
 [ "$ahead" -gt 0 ] || [ -n "$dirty" ] || die "nothing to ship: no commits ahead of origin/$base and a clean tree"
 
