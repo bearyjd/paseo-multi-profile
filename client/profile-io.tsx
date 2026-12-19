@@ -21,6 +21,7 @@ import {
   type ProfileIoState,
   applyBlockReason,
   applyPress,
+  boundConfirmationKey,
   checkAnnouncement,
   confirmationSatisfied,
   confirmationShown,
@@ -81,6 +82,7 @@ export function ProfileIoCard({
   controller,
   inUse,
   editing,
+  removing,
   revision,
 }: {
   profiles: readonly Profile[];
@@ -91,6 +93,8 @@ export function ProfileIoCard({
   controller: ApplyController;
   inUse: ReadonlySet<string>;
   editing: boolean;
+  /** A profile removal is still clearing workspace labels. */
+  removing: boolean;
   /** The settings revision `profiles` was read at; the save is bound to it. */
   revision: string;
 }) {
@@ -113,8 +117,8 @@ export function ProfileIoCard({
   );
   const okPlan = plan && plan.ok ? plan : null;
   const confirmation = okPlan ? confirmationText(okPlan, io.mode) : null;
-  const key = okPlan ? confirmationKey(okPlan, io.mode) : null;
-  const blocked = applyBlockReason(io, { editing, nothingToChange: !!okPlan && !okPlan.changed });
+  const key = okPlan ? boundConfirmationKey(confirmationKey(okPlan, io.mode), revision) : null;
+  const blocked = applyBlockReason(io, { editing, removing, nothingToChange: !!okPlan && !okPlan.changed });
   const applyBlocked = blocked !== null || !okPlan;
 
   const asking = confirmationShown(io, key);
@@ -217,7 +221,7 @@ export function ProfileIoCard({
         accessibilityState={{ checked: io.includeEnv }}
         accessibilityHint={
           io.includeEnv
-            ? "The text will contain every environment value in plain text."
+            ? "The text will contain every environment value in plain text, including API keys. A clipboard history can keep it. Paste it only somewhere you trust."
             : "Names, icons and order only."
         }
         onPress={() => dispatch({ type: "toggleEnv" })}
@@ -266,7 +270,7 @@ export function ProfileIoCard({
           </View>
           {io.copyFailed ? (
             <Text accessibilityRole="alert" style={danger}>
-              Could not copy. Select the text above and copy it by hand.
+              Could not copy. Select the text below and copy it by hand.
             </Text>
           ) : null}
           <ScrollView
@@ -350,7 +354,7 @@ export function ProfileIoCard({
         </View>
       ) : null}
       {plan && !plan.ok ? (
-        <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={danger}>
+        <Text key={io.announcement?.seq} accessibilityRole="alert" accessibilityLiveRegion="polite" style={danger}>
           {plan.message}
         </Text>
       ) : null}

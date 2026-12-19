@@ -169,9 +169,10 @@ export function profileIoReducer(state: ProfileIoState, action: ProfileIoAction)
 /** Why Apply cannot be pressed now, or null. */
 export function applyBlockReason(
   state: ProfileIoState,
-  context: { editing: boolean; nothingToChange: boolean },
+  context: { editing: boolean; removing: boolean; nothingToChange: boolean },
 ): string | null {
   if (context.editing) return "Finish or cancel editing a profile first.";
+  if (context.removing) return "Wait for the profile removal to finish.";
   if (state.applying) return "Applying.";
   if (!state.checked) return "Press Check first.";
   if (context.nothingToChange) return "Nothing to change.";
@@ -191,6 +192,15 @@ export function resolveEditing(editing: string | null, ids: readonly string[]): 
 /** What a screen reader hears after a Check: the preview, or why there is none. */
 export function checkAnnouncement(plan: PlanResult, mode: ImportMode): string {
   return plan.ok ? `Checked. ${describePlan(plan, mode).join(" ")}` : plan.message;
+}
+
+/**
+ * What a confirmation is bound to: the plan's key and the settings revision it was computed
+ * against. A new revision gives a new binding in the same render, so an answer given for older
+ * credentials never authorizes the plan before any effect runs.
+ */
+export function boundConfirmationKey(key: string | null, revision: string): string | null {
+  return key === null ? null : JSON.stringify([revision, key]);
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   unavailableNotes,
   applyBlockReason,
   applyPress,
+  boundConfirmationKey,
   initialProfileIoState,
   resolveEditing,
   profileIoReducer,
@@ -149,13 +150,18 @@ describe("applyBlockReason", () => {
   const ready = checked("t");
   const planned = { nothingToChange: false };
   it("blocks while an editor is open with the hint", () => {
-    expect(applyBlockReason(ready, { editing: true, ...planned })).toBe("Finish or cancel editing a profile first.");
+    expect(applyBlockReason(ready, { editing: true, removing: false, ...planned })).toBe("Finish or cancel editing a profile first.");
+  });
+  it("blocks while a removal is still clearing labels", () => {
+    expect(applyBlockReason(ready, { editing: false, removing: true, ...planned })).toBe(
+      "Wait for the profile removal to finish.",
+    );
   });
   it("blocks without a check, while applying, and when nothing would change", () => {
-    expect(applyBlockReason(initialProfileIoState, { editing: false, ...planned })).not.toBeNull();
-    expect(applyBlockReason(run([{ type: "applyStarted" }], ready), { editing: false, ...planned })).not.toBeNull();
-    expect(applyBlockReason(ready, { editing: false, nothingToChange: true })).not.toBeNull();
-    expect(applyBlockReason(ready, { editing: false, ...planned })).toBeNull();
+    expect(applyBlockReason(initialProfileIoState, { editing: false, removing: false, ...planned })).not.toBeNull();
+    expect(applyBlockReason(run([{ type: "applyStarted" }], ready), { editing: false, removing: false, ...planned })).not.toBeNull();
+    expect(applyBlockReason(ready, { editing: false, removing: false, nothingToChange: true })).not.toBeNull();
+    expect(applyBlockReason(ready, { editing: false, removing: false, ...planned })).toBeNull();
   });
 });
 
@@ -231,6 +237,7 @@ describe("confirmation and preview text", () => {
     const clears = imported([{ id: "work", name: "Work", env: {}, envProviders: [] }], true);
     expect(confirmationText(plan(clears, "merge"), "merge")).toContain("Work");
     expect(confirmationText(plan(addOne, "merge", ["play"]), "merge")).toContain("Workspaces still carry the label of Play");
+    expect(confirmationText(plan(addOne, "merge", ["play"]), "merge")).not.toContain("will receive");
   });
 
   it("the replace wording is exact and does not promise Unassigned", () => {
@@ -329,6 +336,15 @@ describe("review fixes (round 2)", () => {
     expect(run([{ type: "applySucceeded", submitted: "t", message: "Imported: 1." }], asked).announcement?.text).toBe(
       "Imported: 1.",
     );
+  });
+
+  it("a confirmation answered at one revision does not authorize the same plan at another", () => {
+    const asked = run([{ ...ASK, key: boundConfirmationKey("A", "r1")! }], checked("t"));
+    expect(confirmationShown(asked, boundConfirmationKey("A", "r1"))).toBe(true);
+    // Same plan key, newer revision: no effect has run yet, but the answer is already void.
+    expect(confirmationShown(asked, boundConfirmationKey("A", "r2"))).toBe(false);
+    expect(confirmationSatisfied(asked, boundConfirmationKey("A", "r2"))).toBe(false);
+    expect(boundConfirmationKey(null, "r2")).toBeNull();
   });
 
   it("a confirmation answered for one plan does not authorize another", () => {

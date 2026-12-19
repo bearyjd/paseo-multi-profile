@@ -632,6 +632,15 @@ describe("review fixes (round 3)", () => {
     expect(result.envReplaced).toBe(1);
   });
 
+  it("requires confirmation when a nonempty provider list gains a provider", () => {
+    const stored: Profile = { ...work, envProviders: ["claude"] };
+    const document = parseProfileDocument(text([entry(["claude", "codex"])]));
+    if (!document.ok) throw new Error(document.errors.join());
+    const result = planImport([stored], document.profiles, "merge", new Set());
+    if (!result.ok) throw new Error(result.message);
+    expect(result.envChanges.map((change) => change.id)).toEqual([work.id]);
+  });
+
   it("detects provider broadening in linear time", () => {
     const many = Array.from({ length: 30000 }, (_, i) => `p${i}`);
     const stored: Profile = { ...work, envProviders: many };

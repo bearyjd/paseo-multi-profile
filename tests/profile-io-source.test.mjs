@@ -82,6 +82,16 @@ describe("profile import and export source checks", () => {
     // A repeated Check renders new keys, so a live region has fresh content to read out again.
     expect(card).toMatch(/key=\{`\$\{io\.announcement\?\.seq\}:\$\{index\}`\}/);
     expect(card).toMatch(/type: "copied", seq/);
+    // A planning error is keyed too, and the confirmation is bound to the revision.
+    expect(card).toMatch(/<Text key=\{io\.announcement\?\.seq\}[^>]*>\s*\{plan\.message\}/);
+    expect(card).toMatch(/boundConfirmationKey\(confirmationKey\(okPlan, io\.mode\), revision\)/);
+    // Import waits for a removal that is still clearing labels.
+    expect(screen).toMatch(/setRemoving\(true\)[\s\S]*?finally \{\s*setRemoving\(false\)/);
+    expect(screen).toMatch(/removing=\{removing\}/);
+    expect(card).toMatch(/applyBlockReason\(io, \{ editing, removing,/);
+    // The by-hand fallback points at the text below the message, and the switch hint carries the risk.
+    expect(card).toMatch(/Select the text below/);
+    expect(card).toMatch(/accessibilityHint=\{[\s\S]*?clipboard history[\s\S]*?trust/);
   });
 
   it("client files contain none of the browser-only names the CI audit greps for", () => {

@@ -160,6 +160,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   // returns below, because those returns unmount every child and would lose a pasted text.
   const [io, dispatchIo] = useReducer(profileIoReducer, initialProfileIoState);
   const ioWrites = useRef<{ save(next: Profile[], revision: string): Promise<boolean>; reload(): Promise<void> } | null>(null);
+  const [removing, setRemoving] = useState(false);
   const ioController = useRef<ApplyController | null>(null);
   ioController.current ??= new ApplyController({
     save: (next, revision) => ioWrites.current!.save(next, revision),
@@ -350,6 +351,15 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
 
   /** Removes the profile, then clears its label from the workspaces that still carry it. */
   async function remove(id: string) {
+    setRemoving(true);
+    try {
+      await removeProfile(id);
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  async function removeProfile(id: string) {
     if (!(await save(profiles.filter((profile) => profile.id !== id)))) return;
     const carriers = labelGroups.find((group) => group.key === profileLabel(id))?.items ?? [];
     const results = await Promise.allSettled(
@@ -598,6 +608,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
         dispatch={dispatchIo}
         controller={ioController.current}
         inUse={inUse}
+        removing={removing}
         editing={resolveEditing(editing, profiles.map((profile) => profile.id)) !== null}
         revision={state.revision}
       />

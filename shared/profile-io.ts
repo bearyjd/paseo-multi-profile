@@ -440,7 +440,7 @@ export function envWarning(plan: ImportPlan): string | null {
 
 function labelWarning(plan: ImportPlan): string | null {
   if (plan.labelRevivals.length === 0) return null;
-  return `Workspaces still carry the label of ${formatNames(plan.labelRevivals.map((item) => item.name))}. Importing them puts those workspaces back in the profile, and agents opened there will receive its environment values.`;
+  return `Workspaces still carry the label of ${formatNames(plan.labelRevivals.map((item) => item.name))}. Importing them puts those workspaces back in the profile, and agents opened there may start using its environment.`;
 }
 
 /** The preview lines shown after a successful Check. Plain text. */
