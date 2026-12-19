@@ -174,6 +174,31 @@ echo s=1 >.env && git add -f .env && git commit -qm env && git rm -q --cached .e
 expect "snapshot refuses a secret deleted in a later commit" 1 "look like secrets" snapshot.sh $B
 git -C "$T/repo" reset -q --hard origin/main && git -C "$T/repo" clean -fdq
 
+# S9 row 1: a local tag named origin/main must not stand in for the remote-tracking branch.
+git switch -q -C feat/tagged origin/main
+echo s=1 >.env && git add -f .env && git commit -qm "add env" && git tag origin/main && git rm -q --cached .env && rm .env && git commit -qm "remove env" && echo hi >n2.txt
+expect "snapshot sees every commit although a local tag is named origin/main" 1 "look like secrets" snapshot.sh $B
+expect "ship preflight counts from the remote-tracking branch although a local tag is named origin/main" 0 "2 commit(s) ahead" ship-preflight.sh $B
+# With the guard off the base is still fetched by the step itself: remove the tracking ref and it must come back.
+command git update-ref -d refs/remotes/origin/main
+# A tag on origin that only origin/main's history holds: a fetch that follows tags would bring it in.
+git -C "$T/seed" tag histtag-s9 && git -C "$T/seed" push -q "$T/origin.git" refs/tags/histtag-s9
+check "fixture: the remote tag exists on origin and not locally" '[ -n "$(git ls-remote --tags origin histtag-s9)" ] && [ -z "$(git tag -l histtag-s9)" ]'
+command git update-ref -d refs/remotes/origin/main
+expect "snapshot fetches the base itself when the guard is off, despite a local tag origin/main" 1 "look like secrets" snapshot.sh $B PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES=yes
+check "the fetch did not bring a remote tag in" '[ -z "$(git tag -l histtag-s9)" ] && git rev-parse -q --verify refs/remotes/origin/main >/dev/null'
+git -C "$T/seed" push -q "$T/origin.git" :refs/tags/histtag-s9; git -C "$T/seed" tag -d histtag-s9 >/dev/null
+git tag -d origin/main >/dev/null
+git -C "$T/repo" reset -q --hard origin/main && git -C "$T/repo" clean -fdq
+# A replace ref must not hide the commit that added .env: the scan ignores replacements.
+git switch -q -C feat/replaced origin/main
+echo s=1 >.env && git add -f .env && git commit -qm "add env" && rep=$(git rev-parse HEAD) && git rm -q --cached .env && rm .env && echo hi >n3.txt && git add n3.txt && git commit -qm "remove env"
+git replace "$rep" "$(git rev-parse "$rep^")" 2>/dev/null
+check "fixture: the replacement exists" '[ -n "$(git replace -l)" ]'
+expect "snapshot ignores a replace ref that hides a commit with a secret" 1 "look like secrets" snapshot.sh $B
+git replace -d "$rep" >/dev/null 2>&1
+git -C "$T/repo" reset -q --hard origin/main && git -C "$T/repo" clean -fdq
+
 # What the push publishes: every commit, and files a commit touched that the final diff hides.
 git switch -q -C feat/e origin/main
 echo a >added.txt && echo k >keep.txt && git add -A && git commit -qm "add two files"
@@ -322,6 +347,11 @@ expect "check.sh refuses changed scripts before running npm" 1 "differ from orig
 expect "snapshot refuses changed scripts" 1 "differ from origin/main" snapshot.sh $B
 expect "preflight allows changed scripts when told to" 0 "0 commit" ship-preflight.sh $B PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES=yes
 git -C "$T/repo" checkout -q -- playbooks/scripts/lib.sh
+# A file git is told to assume unchanged hides an edit from the comparison: the guard refuses it.
+command git update-index --assume-unchanged playbooks/scripts/lib.sh; echo "# hidden edit" >>playbooks/scripts/lib.sh
+expect "preflight refuses a script git is told to assume unchanged" 1 "assume some files unchanged" ship-preflight.sh $B
+expect "check.sh refuses a script git is told to assume unchanged" 1 "assume some files unchanged" check.sh $B
+command git update-index --no-assume-unchanged playbooks/scripts/lib.sh; command git -C "$T/repo" checkout -q -- playbooks/scripts/lib.sh
 echo s=1 >.env; expect "snapshot refuses .env in the tree" 1 "look like secrets" snapshot.sh $B; rm .env
 expect "snapshot ok" 0 "note.txt" snapshot.sh $B
 tree=$(jq -r .outputs.tree <<<"$last"); abranch=$(jq -r .outputs.approved_branch <<<"$last"); ahead=$(jq -r .outputs.approved_head <<<"$last"); arepo=$(jq -r .outputs.approved_repo <<<"$last")
@@ -335,7 +365,16 @@ git switch -q -c other; expect "publish refuses another branch" 1 "was approved"
 git commit -q --allow-empty -m moved; expect "publish refuses a moved head" 1 "moved since approval" publish.sh "${P[@]}"; git -C "$T/repo" reset -q --soft "$ahead"
 expect "publish refuses when origin is another repository than the approved one (a fork)" 1 "other/x" publish.sh "${P[@]}" PLAYBOOK_INPUT_APPROVED_REPO=other/x
 check "nothing committed after refusals" '[ "$(git rev-list --count origin/main..HEAD)" = 0 ]'
+# S9 row 2: with push.followTags set, a local annotated tag on the pushed history must not travel with the branch.
+# The tag must sit on a commit the push sends, so a hook tags the commit publish creates (a tag on a commit origin already has is never followed).
+git config push.followTags true
+check "fixture: push.followTags is set" '[ "$(git config push.followTags)" = true ]'
+printf '#!/bin/sh\ngit tag -a v9.9.9 -m unapproved HEAD\n' >.git/hooks/post-commit; chmod +x .git/hooks/post-commit
 expect "publish ok" 0 '"pr_number":7' publish.sh "${P[@]}"
+rm -f .git/hooks/post-commit
+check "fixture: the hook made an annotated tag on the commit that was pushed" '[ "$(git cat-file -t refs/tags/v9.9.9)" = tag ] && [ "$(git rev-parse "v9.9.9^{commit}")" = "$(git ls-remote origin refs/heads/feat/x | cut -f1)" ]'
+check "publish did not push a local annotated tag although push.followTags is set (origin answered, so an empty list is real)" '[ -n "$(git ls-remote origin refs/heads/feat/x)" ] && [ -z "$(git ls-remote --tags origin v9.9.9)" ]'
+git tag -d v9.9.9 >/dev/null; git config --unset push.followTags
 sha=$(jq -r .outputs.head_sha <<<"$last")
 check "pushed the approved commit" '[ "$(git ls-remote origin refs/heads/feat/x | cut -f1)" = "$sha" ]'
 expect "publish rerun reuses the PR" 0 "reused" publish.sh "${P[@]}"
@@ -352,7 +391,7 @@ cp "$FAKE/prs.one" "$FAKE/prs.json"
 # The verified commit is what gets pushed (a git that advances the branch just before the push stands in
 # for another process), and a retry accepts only a commit with the approved message.
 mkdir -p "$T/pushrace"
-printf '#!/usr/bin/env bash\nif [ "$1" = push ] && [ -f "%s/advance" ]; then rm "%s/advance"; b=$(git branch --show-current); git update-ref "refs/heads/$b" "$(git commit-tree "$(git rev-parse "HEAD^{tree}")" -p HEAD -m raced)"; fi\nexec %s "$@"\n' "$FAKE" "$FAKE" "$(command -v git)" >"$T/pushrace/git"
+printf '#!/usr/bin/env bash\nsub=$1; [ "$1" = -c ] && sub=$3\nif [ "$sub" = push ] && [ -f "%s/advance" ]; then rm "%s/advance"; b=$(git branch --show-current); git update-ref "refs/heads/$b" "$(git commit-tree "$(git rev-parse "HEAD^{tree}")" -p HEAD -m raced)"; fi\nexec %s "$@"\n' "$FAKE" "$FAKE" "$(command -v git)" >"$T/pushrace/git"
 chmod +x "$T/pushrace/git"
 git switch -q -C feat/y origin/main
 echo y >y.txt
@@ -623,7 +662,7 @@ TAGIN="PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=000000000000
 expect "tag refuses a GH_REPO naming another repository" 1 "GH_REPO" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 $TAGIN GH_REPO=other/x
 expect "tag refuses when origin is not the approved repository" 1 "not tagging" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 PLAYBOOK_INPUT_APPROVED_REPO=someone/else PLAYBOOK_INPUT_MERGE_COMMIT=0000000000000000000000000000000000000000
 expect "tag refuses a merge step that reported no commit" 1 "no commit id" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=unknown
-expect "wait-release refuses a GH_REPO naming another repository" 1 "GH_REPO" wait-release.sh PLAYBOOK_INPUT_VERSION=9.9.9 GH_REPO=other/x
+expect "wait-release refuses a GH_REPO naming another repository" 1 "GH_REPO" wait-release.sh PLAYBOOK_INPUT_VERSION=9.9.9 $TAGIN GH_REPO=other/x
 command git tag v0.9.0 && command git push -q origin v0.9.0
 expect "preflight: a tag without a release is skipped and reported" 0 'no published release, skipped: v0.9.0' release-preflight.sh
 echo '[{"tagName":"v0.9.0","isDraft":false,"isPrerelease":false}]' >"$FAKE/releases.json"
@@ -753,6 +792,10 @@ command git -C "$T/repo" checkout -q -- package.json
 echo " " >>package-lock.json
 guarded "prepare refuses an edited package-lock.json" "differ from the audited main"
 command git -C "$T/repo" checkout -q -- package-lock.json
+# S9 row 7: a change staged and then undone in the working tree must still be refused.
+echo "// staged" >>scripts/lib/changelog.mjs; command git add scripts/lib/changelog.mjs; command git show "$main_sha:scripts/lib/changelog.mjs" >scripts/lib/changelog.mjs
+guarded "prepare refuses a staged change whose working-tree file was restored" "differ from the audited main"
+command git reset -q -- scripts/lib/changelog.mjs; command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
 check "those refusals left the tree clean" '[ -z "$(command git status --porcelain)" ]'
 
 # Every path refuses a version whose tag exists, locally or on origin (a leftover pull request or pushed branch for it
@@ -891,14 +934,79 @@ command git merge -q --no-ff -m merge "release/v$ver" && command git push -q ori
 jq -n --arg o "$(command git rev-parse HEAD)" '[{number: 7, state: "MERGED", headRefName: "release/v'"$ver"'", headRepositoryOwner: {login: "o"}, isCrossRepository: false, mergeCommit: {oid: $o}}]' >"$FAKE/merged.json"
 merged_oid=$(command git rev-parse HEAD)
 expect "tag refuses a commit other than the approved merge" 1 "package.json at" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$main_sha"
+# S9 row 3: the tag step must run the code of the approved commit, not an edited helper of the checkout.
+printf '\nimport("node:fs").then(({ writeFileSync }) => writeFileSync(process.env.TAMPER_MARK, "ran"));\n' >>scripts/lib/changelog.mjs
+rm -f "$T/tamper.mark"
+expect "tag refuses an edited helper under scripts/" 1 "differs from the approved merge commit" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid" TAMPER_MARK="$T/tamper.mark"
+check "the tag step did not run the edited helper of the checkout" '[ ! -e "$T/tamper.mark" ]'
+command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
+# A staged edit whose working-tree file was restored, a file git is told to assume unchanged, and an untracked file.
+echo "// staged" >>scripts/lib/changelog.mjs; command git add scripts/lib/changelog.mjs; command git show "$merged_oid:scripts/lib/changelog.mjs" >scripts/lib/changelog.mjs
+expect "tag refuses a staged change whose working-tree file was restored" 1 "approved merge commit" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+command git reset -q -- scripts/lib/changelog.mjs; command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
+command git update-index --assume-unchanged scripts/lib/changelog.mjs; echo "// hidden" >>scripts/lib/changelog.mjs
+expect "tag refuses a file git is told to assume unchanged" 1 "assume some files unchanged" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+command git show "$merged_oid:scripts/lib/changelog.mjs" >scripts/lib/changelog.mjs; command git update-index --no-assume-unchanged scripts/lib/changelog.mjs
+echo x >scripts/lib/stray.mjs
+expect "tag refuses an untracked file under scripts/" 1 "untracked or ignored" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+rm scripts/lib/stray.mjs
+command git update-index --skip-worktree scripts/lib/changelog.mjs
+check "fixture: the helper is flagged skip-worktree" 'command git ls-files -v scripts/lib/changelog.mjs | grep -q "^S "'
+expect "tag refuses a skip-worktree flagged helper under scripts/" 1 "assume some files unchanged" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+command git update-index --no-skip-worktree scripts/lib/changelog.mjs
+# A git whose "ls-files --others" fails: the guard must fail closed.
+mkdir -p "$T/fail-others"
+printf '#!/usr/bin/env bash\nif [ "$1" = ls-files ] && [ "$2" = --others ]; then echo "fatal: simulated failure" >&2; exit 1; fi\nif [ "$*" = "remote get-url origin" ] || [ "$*" = "remote get-url --push --all origin" ]; then echo https://github.com/o/r.git; exit 0; fi\nexec %s "$@"\n' "$REALGIT" >"$T/fail-others/git"
+chmod +x "$T/fail-others/git"
+expect "tag fails closed when listing untracked files fails" 1 "could not list the untracked files" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid" PATH="$T/fail-others:$PATH"
+# A grep that errors (exit 2): the flag scan must not read that as "nothing flagged".
+mkdir -p "$T/fail-grep"
+printf '#!/usr/bin/env bash\necho "grep: simulated failure" >&2; exit 2\n' >"$T/fail-grep/grep"
+chmod +x "$T/fail-grep/grep"
+out=$(cd "$T/repo" && PATH="$T/fail-grep:$PATH" bash -c '. "$1"; paths_plain scripts scripts' _ "$SC/lib.sh" 2>&1) && st=0 || st=$?
+check "paths_plain dies when grep itself errors" '[ "$st" != 0 ] && grep -q "could not scan" <<<"$out"'
+check "fixture: the tree is still clean after the helper cases" '[ -z "$(command git status --porcelain)" ]'
+command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
 expect "tag" 0 "release.yml" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+# A checkout whose HEAD has moved on past the approved merge, with a committed change to a helper and a clean tree,
+# must still be refused: the comparison is with the approved commit, not with HEAD.
+echo "// later commit" >>scripts/release.mjs && command git commit -qam "later change to the helper"
+check "fixture: the tree is clean and HEAD is not the approved merge commit" '[ -z "$(command git status --porcelain)" ] && [ "$(command git rev-parse HEAD)" != "$merged_oid" ]'
+expect "tag refuses a clean checkout whose committed helper differs from the approved merge commit" 1 "differs from the approved merge commit" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+command git -C "$T/repo" reset -q --hard "$merged_oid"
 check "the tag points at the approved merge commit" '[ "$(command git rev-parse "refs/tags/v$ver^{commit}")" = "$merged_oid" ]'
-V=PLAYBOOK_INPUT_VERSION=$ver
+V="PLAYBOOK_INPUT_VERSION=$ver PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=$merged_oid"
 echo '[]' >"$FAKE/runs.json"; expect "wait-release: no run yet" 75 "no Release run" wait-release.sh $V
-echo '[{"headBranch":"v'"$ver"'","status":"in_progress","conclusion":"","url":"U"}]' >"$FAKE/runs.json"; expect "wait-release: running" 75 "in_progress" wait-release.sh $V
-echo '[{"headBranch":"v'"$ver"'","status":"completed","conclusion":"failure","url":"U"}]' >"$FAKE/runs.json"; expect "wait-release: failed" 1 "did not succeed" wait-release.sh $V
-echo '[{"headBranch":"v'"$ver"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"; echo '{"url":"R","isDraft":false,"isPrerelease":false}' >"$FAKE/release.json"
+echo '[{"headBranch":"v'"$ver"'","headSha":"'"$merged_oid"'","status":"in_progress","conclusion":"","url":"U"}]' >"$FAKE/runs.json"; expect "wait-release: running" 75 "in_progress" wait-release.sh $V
+echo '[{"headBranch":"v'"$ver"'","headSha":"'"$merged_oid"'","status":"completed","conclusion":"failure","url":"U"}]' >"$FAKE/runs.json"; expect "wait-release: failed" 1 "did not succeed" wait-release.sh $V
+echo '[{"headBranch":"v'"$ver"'","headSha":"'"$merged_oid"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"; echo '{"url":"R","isDraft":false,"isPrerelease":false}' >"$FAKE/release.json"
 expect "wait-release: released" 0 '"release_url":"R"' wait-release.sh $V
+# S9 row 4: the run and the repository must be the approved ones.
+echo '[{"headBranch":"v'"$ver"'","headSha":"'"$main_sha"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"
+expect "wait-release refuses a run for another commit than the approved merge" 1 "not the approved" wait-release.sh $V
+echo '[{"headBranch":"v'"$ver"'","headSha":"'"$main_sha"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"
+expect "wait-release refuses when the tag on origin points elsewhere than the approved merge" 1 "does not point at the approved merge" wait-release.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$main_sha"
+echo '[{"headBranch":"v'"$ver"'","headSha":"'"$merged_oid"'","status":"completed","conclusion":"success","url":"U"}]' >"$FAKE/runs.json"
+# A differently named ref ending in the tag path must not stand in for the tag; a lightweight tag at the approved commit is fine.
+# rtag: the exact ref refs/tags/v<ver> on origin (ls-remote patterns also match suffixes like the archive ref below).
+rtag() { git ls-remote origin "refs/tags/v$ver" | awk -F'\t' -v n="refs/tags/v$ver" '$2 == n {print $1}'; }
+git push -q origin "$merged_oid:refs/archive/refs/tags/v$ver"
+tagobj=$(git rev-parse "refs/tags/v$ver")
+check "fixture: the archive ref exists on origin" '[ -n "$(git ls-remote origin "refs/archive/refs/tags/v$ver")" ]'
+git push -q origin ":refs/tags/v$ver"
+check "fixture: the real tag is gone from origin" '[ -z "$(rtag)" ]'
+expect "wait-release refuses a suffix-matching ref at the approved commit when the real tag is missing" 1 "it points at nothing" wait-release.sh $V
+git push -q origin "$merged_oid:refs/tags/v$ver"
+check "fixture: the lightweight tag exists on origin" '[ "$(rtag)" = "$merged_oid" ] && [ "$(git cat-file -t "$merged_oid")" = commit ]'
+mkdir -p "$T/fail-lsremote"
+printf '#!/usr/bin/env bash\nif [ "$1" = ls-remote ]; then echo "fatal: simulated connection reset" >&2; exit 128; fi\nif [ "$*" = "remote get-url origin" ] || [ "$*" = "remote get-url --push --all origin" ]; then echo https://github.com/o/r.git; exit 0; fi\nexec %s "$@"\n' "$REALGIT" >"$T/fail-lsremote/git"
+chmod +x "$T/fail-lsremote/git"
+expect "wait-release retries (75) when the tag cannot be read from origin" 75 "retrying" wait-release.sh $V PATH="$T/fail-lsremote:$PATH"
+expect "wait-release accepts a lightweight tag at the approved merge commit" 0 '"release_url":"R"' wait-release.sh $V
+git push -q origin ":refs/archive/refs/tags/v$ver"
+git push -q origin ":refs/tags/v$ver" && git push -q origin "$tagobj:refs/tags/v$ver"
+check "fixture: the original tag is back on origin" '[ "$(rtag)" = "$tagobj" ]'
+expect "wait-release refuses when origin is not the approved repository" 1 "not looking" wait-release.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=someone/else PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
 
 echo "## release review check"
 R=PLAYBOOK_INPUT_REVIEW_OBJECTIONS

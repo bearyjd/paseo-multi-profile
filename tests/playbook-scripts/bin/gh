@@ -35,7 +35,10 @@ case "$1 $2" in
   "pr merge") jq '.state = "MERGED" | .mergeCommit = {oid: "abc"}' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"
     # A merge that retargets the PR on the way (the file is set by the test).
     if [ -f "$FAKE/merge-retargets" ]; then jq '.baseRefName = "dev"' "$FAKE/view.json" >"$FAKE/v" && mv "$FAKE/v" "$FAKE/view.json"; fi ;;
-  "run list") out runs.json ;;
+  "run list")
+    # Like the real gh, only the fields asked for come back: the release wait needs headSha.
+    case " $* " in *headSha*) ;; *) echo "fake gh: run list without headSha" >&2; exit 1 ;; esac
+    out runs.json ;;
   "api --paginate")
     # The published releases as the REST API lists them (releases.json holds them as gh release list does).
     if [ -f "$FAKE/release_error" ]; then cat "$FAKE/release_error" >&2; exit 1; fi

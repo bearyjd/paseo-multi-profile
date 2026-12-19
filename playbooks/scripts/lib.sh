@@ -3,6 +3,12 @@
 # A script's result is the JSON object on its last stdout line.
 set -euo pipefail
 
+# A local "replace" ref swaps one object for another in every git command, so it could hide a commit
+# from a scan or put other code behind an approved SHA. Ignore them in everything these scripts run.
+export GIT_NO_REPLACE_OBJECTS=1
+# Old-style grafts rewrite history the same way; point git at an empty graft file.
+export GIT_GRAFT_FILE=/dev/null
+
 # Hides credentials in URLs (https://token@host) before text reaches the run history.
 redact() { sed -u -E 's#((https?|ssh)://)[^/@[:space:]]+@#\1***@#gI'; }
 
@@ -160,6 +166,44 @@ secret_names() {
 # code before anything is approved, so code main has since withdrawn cannot run. MODE fork compares
 # with the merge-base of HEAD and origin/BASE, so only what this checkout changed counts: use it for
 # steps that wait on long human or CI time while main moves on.
+# Fetch the base into its remote-tracking ref by full name, without tags: a local tag called
+# "origin/<base>" must never stand in for the branch in a later rev-list, merge-base or log.
+FETCHED_BASE=
+FETCHED_BASE_SHA=
+fetch_base() {
+  local base=$1
+  # One fetch per run: the guard and the step that follows must look at the same base tip.
+  [ "$FETCHED_BASE" != "$base" ] || return 0
+  [[ $base =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable base: $base"
+  git fetch --quiet --no-tags origin "+refs/heads/$base:refs/remotes/origin/$base" || die "could not fetch origin/$base"
+  # Record the verified commit id: later checks use it, not the tracking ref another process may move.
+  FETCHED_BASE_SHA=$(git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}") || die "origin/$base is not a commit after the fetch"
+  FETCHED_BASE=$base
+}
+
+# Fails closed unless every tracked and untracked (ignored too) file under the paths is what the index
+# says: no file git was told to assume unchanged or to skip, and no file that is not tracked.
+# Usage: paths_plain <what> <path>...
+index_flags_clean() {
+  local what=$1 flagged
+  shift
+  flagged=$(git ls-files -v -- "$@") || die "could not list the files under $*"
+  local rc=0
+  flagged=$(grep -E '^[a-zS] ' <<<"$flagged") || rc=$?
+  [ "$rc" -le 1 ] || die "could not scan the file list under $*"
+  [ -z "$flagged" ] || die "$what: git is told to assume some files unchanged or skip them, so their content cannot be trusted:
+$(clip 800 "$flagged")"
+}
+
+paths_plain() {
+  local what=$1 others
+  index_flags_clean "$@"
+  shift
+  others=$(git ls-files --others -- "$@") || die "could not list the untracked files under $*"
+  [ -z "$others" ] || die "$what: untracked or ignored files differ from the approved commit:
+$(clip 800 "$others")"
+}
+
 scripts_unchanged() {
   local base=${1:-main} mode=${2:-strict} changed untracked ref
   case "$mode" in strict | fork) ;; *) die "unknown scripts_unchanged mode: $mode" ;; esac
@@ -167,15 +211,15 @@ scripts_unchanged() {
   # The base is checked even when the guard is skipped: callers pass it on to git fetch.
   [[ $base =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "unusable base: $base"
   [ "${PLAYBOOK_INPUT_ALLOW_SCRIPT_CHANGES:-no}" != yes ] || return 0
-  git fetch --quiet --no-tags origin "+refs/heads/$base:refs/remotes/origin/$base" || die "could not fetch origin/$base"
-  git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null || die "origin/$base is not a commit after the fetch"
+  fetch_base "$base"
   if [ "$mode" = fork ]; then
     # What matters is what THIS checkout changed since it left the base, not whether the base has
     # moved on meanwhile: a release run waits half an hour while other work lands on main.
-    ref=$(git merge-base HEAD "refs/remotes/origin/$base") || die "no common history with origin/$base"
+    ref=$(git merge-base HEAD "$FETCHED_BASE_SHA") || die "no common history with origin/$base"
   else
-    ref="refs/remotes/origin/$base"
+    ref=$FETCHED_BASE_SHA
   fi
+  index_flags_clean "refusing to run: the guard cannot trust files git is told to assume unchanged" "${paths[@]}"
   changed=$(git diff --name-only "$ref" -- "${paths[@]}") || die "could not compare with origin/$base"
   untracked=$(git ls-files --others --exclude-standard -- "${paths[@]}") || die "could not list untracked files"
   changed=$(printf '%s\n%s\n' "$changed" "$untracked" | LC_ALL=C sort -u | sed '/^$/d')

@@ -51,10 +51,10 @@ fi
 # on main, with scripts/, package.json and package-lock.json equal to the audited commit (no edit,
 # no staged, untracked or ignored file). Limit: a deliberately malicious helper that is itself part of
 # the audited main is not detected.
-git diff --quiet "$main_sha" -- scripts package.json package-lock.json ||
+git diff --quiet "$main_sha" -- scripts package.json package-lock.json &&
+  git diff --cached --quiet "$main_sha" -- scripts package.json package-lock.json ||
   die "scripts/, package.json or package-lock.json differ from the audited main $main_sha; refusing to import them. Restore them and start again"
-[ -z "$(git ls-files --others -- scripts package.json package-lock.json)" ] ||
-  die "untracked or ignored files under scripts/ differ from the audited main $main_sha; refusing to import them. Remove them and start again"
+paths_plain "refusing to import scripts/ that differ from the audited main $main_sha" scripts package.json package-lock.json
 
 back_to_main() {
   [ "$(git branch --show-current)" = main ] && return 0

@@ -4,11 +4,12 @@
 
 base=${PLAYBOOK_INPUT_BASE:?}
 scripts_unchanged "$base" strict
+fetch_base "$base"
 origin_repo
 feature_branch "$base"
 head=$(git rev-parse HEAD)
 tree=$(worktree_tree)
-fork=$(git merge-base "origin/$base" HEAD) || die "no common history with origin/$base"
+fork=$(git merge-base "$FETCHED_BASE_SHA" HEAD) || die "no common history with origin/$base"
 # Names are read NUL separated (-z): git quotes tabs, newlines and double quotes in line output,
 # which would hide a secret file name from the end-anchored pattern.
 diff_z=$(mktemp) && log_z=$(mktemp) && trap 'rm -f "$diff_z" "$log_z"' EXIT
