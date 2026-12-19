@@ -6,8 +6,10 @@ import {
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { assignProfile } from "./assign";
+import { ProfileIoCard } from "./profile-io";
+import { ApplyController, initialProfileIoState, profileIoReducer } from "./profile-io-state";
 import { removalMessage } from "./project-sections";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
@@ -145,6 +147,15 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const [envText, setEnvText] = useState("");
   const [providers, setProviders] = useState("");
   const [addMessage, setAddMessage] = useState<string | null>(null);
+  // Draft state of the Back up and move profiles card. It lives here, above the loading and error
+  // returns below, because those returns unmount every child and would lose a pasted text.
+  const [io, dispatchIo] = useReducer(profileIoReducer, initialProfileIoState);
+  const ioWrites = useRef<{ save(next: Profile[]): Promise<boolean>; reload(): Promise<void> } | null>(null);
+  const ioController = useRef<ApplyController | null>(null);
+  ioController.current ??= new ApplyController({
+    save: (next) => ioWrites.current!.save(next),
+    reload: () => ioWrites.current!.reload(),
+  });
   /** The profile as it was when the editor opened, to notice another client changing it. */
   const editBase = useRef<Profile | null>(null);
   const [drag, setDrag] = useState<{ id: string; dy: number } | null>(null);
@@ -156,6 +167,21 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     orderBy: (a, b) => a.projectDisplayName.localeCompare(b.projectDisplayName) || a.name.localeCompare(b.name),
     groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
   });
+
+  const profilesKey = state.status === "ready" ? JSON.stringify(state.values.profiles) : null;
+  const previousKey = useRef(profilesKey);
+  useEffect(() => {
+    // Any change underneath, including a reload that passes through loading, cancels a confirmation.
+    if (previousKey.current !== profilesKey) dispatchIo({ type: "listChanged" });
+    previousKey.current = profilesKey;
+  }, [profilesKey]);
+  useEffect(() => {
+    if (editing !== null) dispatchIo({ type: "editorOpened" });
+  }, [editing]);
+  const inUse = useMemo(
+    () => profileIdsInUse([labelGroups.map((group) => String(group.key))]),
+    [labelGroups],
+  );
 
   const styles = useMemo(
     () => ({
@@ -192,6 +218,10 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   }
 
   const profiles = state.values.profiles;
+  ioWrites.current = {
+    save: (next) => state.save({ profiles: next }, state.revision),
+    reload: () => state.reload(),
+  };
   const recentLimitValue = Number(recentLimit);
   const validRecentLimit =
     /^\d+$/.test(recentLimit) &&
@@ -523,6 +553,16 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
         {addMessage ? <Text style={styles.muted}>{addMessage}</Text> : null}
         {state.saveError ? <Text style={styles.danger}>{String(state.saveError)}</Text> : null}
       </View>
+      <ProfileIoCard
+        profiles={profiles}
+        theme={theme}
+        layout={layout}
+        io={io}
+        dispatch={dispatchIo}
+        controller={ioController.current}
+        inUse={inUse}
+        editing={editing !== null}
+      />
       <Text style={[styles.h, { marginTop: 8 }]}>Assign workspaces</Text>
       <Text style={styles.muted}>
         Pick a profile for each workspace. None clears its assignment.

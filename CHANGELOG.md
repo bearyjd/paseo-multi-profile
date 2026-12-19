@@ -4,6 +4,8 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+- Profiles screen: Export and Import for profiles. Export is text you copy and leaves environment values out unless you turn them on; Import checks the whole text first and applies it as Merge or Replace in one save, or not at all, and asks first when it would overwrite or delete environment values. Workspace labels and device settings are not changed.
+
 ## [0.3.0] - 2026-12-18
 
 - Profiles sidebar: new Recent and Pinned views, with the Recent limit (1 to 100, default 5) set on the Profiles screen.

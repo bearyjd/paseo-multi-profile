@@ -14,6 +14,10 @@ Requires Paseo 0.17.4 or later.
 
 A profile can hold environment variables, such as a different API key for work. They are added to every agent started in that profile's workspaces, optionally only for the providers you list. The values are passed to the agent provider process for those sessions, so any program that process runs can read them. They are stored unencrypted in the daemon's plugin settings on the host, and clients connected to the daemon can read them on the Profiles screen. Use this for convenience, not as a secret vault.
 
+## Back up and move profiles
+
+The Profiles screen can export your profiles as text to copy, and import pasted text as Merge or Replace. An export leaves environment values out unless you turn them on; with them on, the text holds every value in plain text, so paste it only somewhere you trust. Import checks the whole text first and saves once, or not at all, and asks first when it would overwrite or delete environment values. It does not change workspace labels or the settings of any device.
+
 The plugin sends nothing to any other service and downloads nothing.
 
 ## Limits
