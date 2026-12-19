@@ -61,6 +61,8 @@ export interface ImportPlan {
   labelRevivals: { id: string; name: string }[];
   /** Profiles in the text that carry their environment. */
   envProfiles: number;
+  /** Stored profiles whose environment or provider restriction the text would change. */
+  envReplaced: number;
   currentCount: number;
   documentCount: number;
   changed: boolean;
@@ -105,11 +107,13 @@ function profileProblems(profile: Profile, forExport: boolean): Problem[] {
   );
   if (lossy) problems.push("envValue");
   const trimmed = profile.envProviders.map((item) => item.trim());
-  // Import trims and de-duplicates providers as the editor does; export refuses what it would change.
+  // Import trims and de-duplicates providers as the editor does; export refuses what it would change,
+  // so a restriction like [" claude "] (which matches no launch) never turns into ["claude"].
   // A comma cannot survive the editor's comma-separated field, so it would change on a later edit.
   if (
     trimmed.some((item) => item === "" || item.includes(",")) ||
-    (forExport && new Set(trimmed).size !== trimmed.length)
+    (forExport &&
+      (new Set(trimmed).size !== trimmed.length || profile.envProviders.some((item, i) => item !== trimmed[i])))
   ) {
     problems.push("providers");
   }
@@ -129,7 +133,7 @@ const EXPORT_REASON: Record<Problem, string> = {
   name: "the name is empty",
   envKey: "an environment variable name is not valid",
   envValue: "an environment value has a line break or an edge space",
-  providers: "the provider list has a blank, repeated or comma entry",
+  providers: "the provider list has a blank, repeated, padded or comma entry",
 };
 
 const tooLargeText = (size: number) =>
@@ -320,6 +324,7 @@ export function planImport(
   let unchanged = 0;
   const envChanges: EnvChange[] = [];
   const labelRevivals: { id: string; name: string }[] = [];
+  let envReplaced = 0;
   for (const entry of document) {
     const before = stored.get(entry.id);
     const next = fromDocument(entry, before);
@@ -332,6 +337,12 @@ export function planImport(
     if (profilesEqual(next, before)) unchanged += 1;
     else updated += 1;
     const had = Object.keys(before.env).length;
+    if (
+      entry.hasEnv &&
+      (!sameEnv(next.env, before.env) || next.envProviders.join("\n") !== before.envProviders.join("\n"))
+    ) {
+      envReplaced += 1;
+    }
     if (entry.hasEnv && had > 0) {
       // The stored name: the profile whose values are at risk, whatever the text calls it.
       if (!sameEnv(next.env, before.env)) {
@@ -396,6 +407,7 @@ export function planImport(
     envChanges,
     labelRevivals,
     envProfiles: document.filter((entry) => entry.hasEnv).length,
+    envReplaced,
     currentCount: current.length,
     documentCount: document.length,
     changed: added + updated + removedProfiles.length + reordered > 0,
@@ -437,9 +449,13 @@ export function describePlan(plan: ImportPlan, mode: ImportMode): string[] {
     lines.push(
       "This text does not include environment values. Profiles that stay keep their environment values.",
     );
+  } else if (plan.envReplaced === 0) {
+    lines.push(
+      "This text includes environment values. They change the environment of no profile here and are stored unencrypted on the host.",
+    );
   } else {
     lines.push(
-      `This text includes environment values. They replace the environment of ${plan.envProfiles} profile(s) here and are stored unencrypted on the host.`,
+      `This text includes environment values. They replace the environment of ${plan.envReplaced} profile(s) here and are stored unencrypted on the host.`,
     );
   }
   const env = envWarning(plan);

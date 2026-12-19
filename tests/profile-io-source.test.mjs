@@ -45,15 +45,38 @@ describe("profile import and export source checks", () => {
     const card = read("client/profile-io.tsx");
     expect(card).toMatch(/controller\.apply\(okPlan\.result, revision\)/);
     expect(card).toMatch(/applyPress\(confirmation\) === "confirm"/);
-    expect(card).toMatch(/announcementFor\(io, plan\)/);
+    expect(card).toMatch(/announcementFor\(io, plan, confirmation\)/);
     expect(card).toMatch(/io\.includeEnv \?[\s\S]*accessibilityRole="alert"[\s\S]*API keys/);
   });
 
   it("the screen cancels confirmation on list change or editor open, and leaves a removed editor", () => {
     const source = read("client/manage.tsx");
-    expect(source).toMatch(/dispatchIo\(\{ type: "listChanged" \}\)/);
+    expect(source).toMatch(/listChangeAction\([\s\S]*dispatchIo\(change\)/);
     expect(source).toMatch(/dispatchIo\(\{ type: "editorOpened" \}\)/);
     expect(source).toMatch(/resolveEditing\(editing, profileIds\) === null[\s\S]*setEditing\(null\)/);
+  });
+
+  it("the screen wires the round-two fixes", () => {
+    const screen = read("client/manage.tsx");
+    const card = read("client/profile-io.tsx");
+    // No whole-list serialization on render; the revision identifies the list.
+    expect(screen).not.toMatch(/JSON\.stringify/);
+    expect(screen).toMatch(/profilesKey = state\.status === "ready" \? state\.revision : null/);
+    expect(screen).toMatch(/listChangeAction\(previousKey\.current, profilesKey\)/);
+    // The editor: blocked while importing, leaves with a message, saves through the shared mapping.
+    expect(screen).toMatch(/function startEdit[\s\S]*?editBlocked\(io\)/);
+    expect(screen).toMatch(/setEditing\(null\);\s*setAddMessage\(EDITOR_REMOVED_MESSAGE\)/);
+    expect(screen).toMatch(/editedProfile\(live, \{ name: editName, envText, providers \}\)/);
+    expect(screen).not.toMatch(/parseEnv/);
+    // The unreadable screen keeps the import visible and offers a retry.
+    expect(screen).toMatch(/unavailableNotes\(io\)/);
+    expect(screen).toMatch(/state\.status === "error"[\s\S]*state\.reload\(\)/);
+    // The card renders its buttons from the confirmation that exists, and drops a stale flag.
+    expect(card).toMatch(/confirmationShown\(io, confirmation\)/);
+    expect(card).toMatch(/io\.confirming && confirmation === null[\s\S]*cancelConfirm/);
+    expect(card).toMatch(/announcementFor\(io, plan, confirmation\)/);
+    expect(card).toMatch(/Platform\.OS !== "android"/);
+    expect(card).toMatch(/type: "copied", seq/);
   });
 
   it("client files contain none of the browser-only names the CI audit greps for", () => {

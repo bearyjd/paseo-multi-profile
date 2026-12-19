@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ApplyController,
+  EDITOR_REMOVED_MESSAGE,
   announcementFor,
+  confirmationShown,
+  editBlocked,
+  listChangeAction,
+  unavailableNotes,
   applyBlockReason,
   applyPress,
   initialProfileIoState,
@@ -63,7 +68,7 @@ describe("profileIoReducer", () => {
   });
 
   it("done clears the export; a copy failure is remembered until then", () => {
-    const state = run([{ type: "exported", text: "{}", summary: "s" }, { type: "copyFailed" }]);
+    const state = run([{ type: "exported", text: "{}", summary: "s" }, { type: "copyFailed", seq: 1 }]);
     expect(state.copyFailed).toBe(true);
     expect(run([{ type: "exportDone" }], state)).toMatchObject({ exportText: null, copyFailed: false });
   });
@@ -285,5 +290,72 @@ describe("review fixes (state)", () => {
     expect(many.ok).toBe(false);
     expect(announcementFor(state, many)).toMatch(/limit is 200/);
     expect(announcementFor(initialProfileIoState, null)).toBeNull();
+  });
+});
+
+describe("review fixes (round 2)", () => {
+  const exportedState = () => run([{ type: "exported", text: "{}", summary: "s" }]);
+
+  it("a successful retry clears an earlier copy failure", () => {
+    const failed = profileIoReducer(exportedState(), { type: "copyFailed", seq: 1 });
+    expect(failed.copyFailed).toBe(true);
+    expect(profileIoReducer(failed, { type: "copied", seq: 1 }).copyFailed).toBe(false);
+  });
+
+  it("a late copy result for an earlier export is ignored", () => {
+    const second = run([{ type: "exportDone" }, { type: "exported", text: "{}", summary: "s" }], exportedState());
+    expect(second.exportSeq).toBe(2);
+    expect(profileIoReducer(second, { type: "copyFailed", seq: 1 })).toBe(second);
+    const gone = run([{ type: "exportDone" }], exportedState());
+    expect(profileIoReducer(gone, { type: "copyFailed", seq: 1 })).toBe(gone);
+  });
+
+  it("announces every validation problem and the confirmation while it is asked", () => {
+    const failed = run([{ type: "checkFailed", errors: ["Profile 1: a", "Profile 2: b"] }]);
+    expect(announcementFor(failed, null)).toBe("Profile 1: a Profile 2: b");
+    const asked = run([{ type: "requestConfirm" }], checked("t"));
+    expect(announcementFor(asked, null, "Replace 2 profile(s)?")).toBe("Replace 2 profile(s)?");
+    expect(announcementFor(checked("t"), null, "Replace?")).toBeNull();
+  });
+
+  it("a stale confirming flag does not hide the buttons", () => {
+    const asked = run([{ type: "requestConfirm" }], checked("t"));
+    expect(confirmationShown(asked, "Replace?")).toBe(true);
+    expect(confirmationShown(asked, null)).toBe(false);
+    expect(confirmationShown(checked("t"), "Replace?")).toBe(false);
+  });
+
+  it("the editor cannot open while an import is saving", () => {
+    expect(editBlocked(run([{ type: "applyStarted" }], checked("t")))).toBe(true);
+    expect(editBlocked(checked("t"))).toBe(false);
+  });
+
+  it("follows the real loading, error and ready transitions of the settings", () => {
+    // The screen's key: the revision while ready, null otherwise.
+    const statuses: (string | null)[] = ["r1", null, "r1", null, "r1", "r2"];
+    let state = run([{ type: "requestConfirm" }], run([{ type: "setMode", mode: "replace" }], checked("keep me")));
+    const seen: boolean[] = [];
+    for (let i = 1; i < statuses.length; i++) {
+      const action = listChangeAction(statuses[i - 1], statuses[i]);
+      seen.push(action !== null);
+      if (action) state = profileIoReducer(state, action);
+      if (i === 1) expect(state.confirming).toBe(false);
+    }
+    expect(seen).toEqual([true, true, true, true, true]);
+    expect(listChangeAction("r1", "r1")).toBeNull();
+    expect(state).toMatchObject({ importText: "keep me", mode: "replace" });
+    expect(state.checked).not.toBeNull();
+  });
+
+  it("the unreadable screen says what happened to a kept import", () => {
+    expect(unavailableNotes(initialProfileIoState)).toEqual([]);
+    const kept = run([{ type: "applyRefused", message: "Not imported. x" }], checked("pasted"));
+    const notes = unavailableNotes({ ...kept, importText: "pasted" });
+    expect(notes[0]).toBe("Not imported. x");
+    expect(notes[1]).toContain("pasted import text is kept");
+  });
+
+  it("names the removed-editor message once", () => {
+    expect(EDITOR_REMOVED_MESSAGE).toBe("This profile was removed on another device.");
   });
 });

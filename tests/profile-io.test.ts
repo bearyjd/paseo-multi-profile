@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { editedProfile } from "../client/profile-edit";
 import {
   PROFILE_IO_FORMAT,
   PROFILE_IO_MAX_CHARS,
   PROFILE_IO_MAX_PROFILES,
   envWarning,
   buildExport,
+  describePlan,
   parseProfileDocument,
   planImport,
   type ImportedProfile,
@@ -107,25 +109,44 @@ describe("buildExport", () => {
     expect(result).toMatchObject({ ok: false, reason: "empty", message: "There are no profiles to export." });
   });
 
-  it("refuses stored profiles that import would reject, naming them and never showing values", () => {
-    const stored: Profile[] = [
-      home,
-      { ...home },
-      { id: "blank", name: "   ", icon: "User", env: {}, envProviders: [] },
-      { id: "k", name: "K", icon: "User", env: { "A=B": "secret-1" }, envProviders: [] },
-      { id: "p", name: "P", icon: "User", env: {}, envProviders: ["claude", "claude"] },
-      { id: "q", name: "Q", icon: "User", env: {}, envProviders: [" "] },
-      { id: "v", name: "V", icon: "User", env: { A: "line\nbreak-secret" }, envProviders: [] },
-      { id: "s", name: "S", icon: "User", env: { A: " edge" }, envProviders: [] },
-    ];
-    const result = buildExport(stored, true);
+  const base = (extra: Partial<Profile>): Profile => ({ id: "x", name: "X", icon: "User", env: {}, envProviders: [], ...extra });
+  const violations: [string, Profile, string][] = [
+    ["a whitespace-only name", base({ name: "   " }), "the name is empty."],
+    ["an invalid variable name", base({ env: { "A=B": "secret-1" } }), "an environment variable name is not valid."],
+    ["a line break in a value", base({ env: { A: "line\nbreak-secret" } }), "an environment value has a line break or an edge space."],
+    ["an edge space in a value", base({ env: { A: " edge-secret" } }), "an environment value has a line break or an edge space."],
+    ["a repeated provider", base({ envProviders: ["claude", "claude"] }), "the provider list has a blank, repeated, padded or comma entry."],
+    ["a blank provider", base({ envProviders: [" "] }), "the provider list has a blank, repeated, padded or comma entry."],
+    ["a padded provider", base({ envProviders: [" claude "] }), "the provider list has a blank, repeated, padded or comma entry."],
+    ["a comma in a provider", base({ envProviders: ["a,b"] }), "the provider list has a blank, repeated, padded or comma entry."],
+  ];
+  it.each(violations)("refuses a stored profile with %s, naming it and never showing values", (_label, bad, reason) => {
+    const result = buildExport([home, bad], true);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid");
     expect(result.message).toContain("Some stored profiles cannot be exported as they are");
+    expect(result.message).toContain(`Profile 2 (${bad.name}): ${reason}`);
     expect(result.message).not.toContain("secret");
-    expect(result.message.split("\n").filter((line) => line.startsWith("Profile ")).length).toBeLessThanOrEqual(5);
-    expect(result.message).toContain("Profile 2 (Home)");
+    expect(buildExport([home], true).ok).toBe(true);
+  });
+
+  it("refuses a duplicate id, and caps the listed problems at five lines", () => {
+    const dup = buildExport([home, { ...home }], false);
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) expect(dup.message).toContain("Profile 2 (Home): the id is used by profile 1.");
+    const many = Array.from({ length: 8 }, (_, i) => base({ id: `b${i}`, name: " " }));
+    const result = buildExport(many, false);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message.split("\n").filter((line) => line.startsWith("Profile ")).length).toBeLessThanOrEqual(5);
+      expect(result.message).toContain("…and 3 more.");
+    }
+  });
+
+  it("a padded provider list is refused instead of silently trimmed on the way back", () => {
+    expect(buildExport([base({ envProviders: [" claude "] })], false).ok).toBe(false);
+    expect(buildExport([base({ envProviders: ["claude"] })], true).ok).toBe(true);
   });
 
   it("refuses more than 200 profiles", () => {
@@ -266,9 +287,15 @@ describe("parseProfileDocument", () => {
     for (const value of ["", "a=b", "# not a comment", "q\"uo'te", "ünï", "a b"]) {
       const [profile] = parsed(withValue(value));
       expect(parseEnv(formatEnv(profile.env))).toEqual(profile.env);
-      // An unrelated edit saved through the editor mapping keeps env byte for byte.
-      const edited = { ...plain(profile), name: "Renamed", env: parseEnv(formatEnv(profile.env)) };
-      expect(JSON.stringify(edited.env)).toBe(JSON.stringify(profile.env));
+      // An unrelated edit saved through the editor's own mapping keeps env byte for byte.
+      const edited = editedProfile(plain(profile), {
+        name: "Renamed",
+        envText: formatEnv(profile.env),
+        providers: profile.envProviders.join(", "),
+      });
+      expect(edited).not.toBeNull();
+      expect(edited!.name).toBe("Renamed");
+      expect(JSON.stringify(edited!.env)).toBe(JSON.stringify(profile.env));
     }
   });
 
@@ -507,5 +534,52 @@ describe("review fixes (planning)", () => {
     expect(r.ok).toBe(false);
     const built = buildExport([stored("a", "A", {}, ["x,y"])], true);
     expect(built.ok).toBe(false);
+  });
+});
+
+describe("review fixes (round 2)", () => {
+  const imp = (profiles: Profile[], includeEnv: boolean) => parsed(exported(profiles, includeEnv));
+  const lines = (current: Profile[], document: ImportedProfile[], mode: "merge" | "replace" = "merge") => {
+    const plan = planImport(current, document, mode, new Set());
+    if (!plan.ok) throw new Error(plan.message);
+    return { plan, text: describePlan(plan, mode).join("\n") };
+  };
+
+  it("five new profiles with env into an empty host replace no environment", () => {
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...work, id: `n${i}`, name: `N${i}` }));
+    const { plan, text } = lines([], imp(five, true));
+    expect(plan.envProfiles).toBe(5);
+    expect(plan.envReplaced).toBe(0);
+    expect(text).toContain("They change the environment of no profile here");
+    expect(text).not.toContain("replace the environment of 5");
+  });
+
+  it("an unchanged backup replaces nothing, and a differing one counts only those profiles", () => {
+    expect(lines(defaults, imp(defaults, true)).plan.envReplaced).toBe(0);
+    const changed = [home, { ...work, env: { ...work.env, EXTRA: "1" } }];
+    const { plan, text } = lines(defaults, imp(changed, true));
+    expect(plan.envReplaced).toBe(1);
+    expect(text).toContain("They replace the environment of 1 profile(s) here");
+    const providers = [home, { ...work, envProviders: [] }];
+    expect(lines(defaults, imp(providers, true)).plan.envReplaced).toBe(1);
+  });
+
+  it("the editor mapping keeps imported credentials when only the name changes", () => {
+    const [stored] = imp([{ ...work, env: { A: "x=y", B: "", C: "q z" } }], true);
+    const draft = (over: object) => ({
+      name: "New",
+      envText: formatEnv(stored.env),
+      providers: stored.envProviders.join(", "),
+      ...over,
+    });
+    const edited = editedProfile(plain(stored), draft({}))!;
+    expect(edited.env).toEqual(stored.env);
+    expect(edited.envProviders).toEqual(["claude"]);
+    expect(edited.icon).toBe("Briefcase");
+    expect(editedProfile(plain(stored), draft({ name: "  " }))).toBeNull();
+    expect(editedProfile(plain(stored), draft({ envText: "", providers: " a , ,b " }))).toMatchObject({
+      env: {},
+      envProviders: ["a", "b"],
+    });
   });
 });

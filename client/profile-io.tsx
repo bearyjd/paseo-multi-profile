@@ -1,7 +1,7 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { type Dispatch, useEffect, useMemo } from "react";
-import { AccessibilityInfo, Pressable, Text, View } from "react-native";
+import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native";
 import {
   PROFILE_IO_MAX_CHARS,
   buildExport,
@@ -20,6 +20,7 @@ import {
   announcementFor,
   applyBlockReason,
   applyPress,
+  confirmationShown,
 } from "./profile-io-state";
 
 const MONO = { fontFamily: "monospace" } as const;
@@ -112,10 +113,17 @@ export function ProfileIoCard({
   const blocked = applyBlockReason(io, { editing, nothingToChange: !!okPlan && !okPlan.changed });
   const applyBlocked = blocked !== null || !okPlan;
 
-  const announcement = announcementFor(io, plan);
+  const announcement = announcementFor(io, plan, confirmation);
   useEffect(() => {
-    if (announcement) void AccessibilityInfo.announceForAccessibility(announcement);
+    // Android already announces the live regions below; announcing again would say it twice.
+    if (announcement && Platform.OS !== "android") void AccessibilityInfo.announceForAccessibility(announcement);
   }, [announcement]);
+  const asking = confirmationShown(io, confirmation);
+  useEffect(() => {
+    // The confirmation went away underneath (for instance another device removed the label):
+    // drop the flag, so it cannot come back already answered.
+    if (io.confirming && confirmation === null) dispatch({ type: "cancelConfirm" });
+  }, [io.confirming, confirmation, dispatch]);
 
   function createExport() {
     const built = buildExport(profiles, io.includeEnv);
@@ -132,11 +140,13 @@ export function ProfileIoCard({
 
   async function copy() {
     if (!io.exportText) return;
+    const seq = io.exportSeq;
     try {
       await copyText(io.exportText);
+      dispatch({ type: "copied", seq });
       toast.show(io.includeEnv ? "Copied, including environment values." : "Copied.");
     } catch {
-      dispatch({ type: "copyFailed" });
+      dispatch({ type: "copyFailed", seq });
     }
   }
 
@@ -304,7 +314,7 @@ export function ProfileIoCard({
           disabled={io.applying || io.importText.trim() === ""}
           onPress={check}
         />
-        {!io.confirming ? (
+        {!asking ? (
           <Button
             label={applyLabel}
             theme={theme}
@@ -324,7 +334,7 @@ export function ProfileIoCard({
         </View>
       ) : null}
       {plan && !plan.ok ? (
-        <Text accessibilityRole="alert" style={danger}>
+        <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={danger}>
           {plan.message}
         </Text>
       ) : null}
@@ -337,9 +347,9 @@ export function ProfileIoCard({
           ))}
         </View>
       ) : null}
-      {io.confirming && confirmation ? (
+      {asking ? (
         <View style={{ gap: 8 }}>
-          <Text accessibilityRole="alert" style={danger}>
+          <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" style={danger}>
             {confirmation}
           </Text>
           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>

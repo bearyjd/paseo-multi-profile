@@ -9,7 +9,17 @@ import {
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { assignProfile } from "./assign";
 import { ProfileIoCard } from "./profile-io";
-import { ApplyController, initialProfileIoState, profileIoReducer, resolveEditing } from "./profile-io-state";
+import { editedProfile } from "./profile-edit";
+import {
+  ApplyController,
+  EDITOR_REMOVED_MESSAGE,
+  editBlocked,
+  initialProfileIoState,
+  listChangeAction,
+  profileIoReducer,
+  resolveEditing,
+  unavailableNotes,
+} from "./profile-io-state";
 import { removalMessage } from "./project-sections";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
@@ -17,7 +27,6 @@ import {
   MAX_RECENT_WORKSPACES,
   recentSettings,
   formatEnv,
-  parseEnv,
   profileIdsInUse,
   profileLabel,
   profileOfKnown,
@@ -168,17 +177,22 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
   });
 
-  const profilesKey = state.status === "ready" ? JSON.stringify(state.values.profiles) : null;
+  // The settings revision identifies the stored list, so no render has to serialize it.
+  const profilesKey = state.status === "ready" ? state.revision : null;
   const previousKey = useRef(profilesKey);
   useEffect(() => {
     // Any change underneath, including a reload that passes through loading, cancels a confirmation.
-    if (previousKey.current !== profilesKey) dispatchIo({ type: "listChanged" });
+    const change = listChangeAction(previousKey.current, profilesKey);
+    if (change) dispatchIo(change);
     previousKey.current = profilesKey;
   }, [profilesKey]);
   const profileIds = state.status === "ready" ? state.values.profiles.map((profile) => profile.id) : null;
   useEffect(() => {
     // The profile being edited was removed here or on another device: leave the editor.
-    if (profileIds && resolveEditing(editing, profileIds) === null && editing !== null) setEditing(null);
+    if (profileIds && resolveEditing(editing, profileIds) === null && editing !== null) {
+      setEditing(null);
+      setAddMessage(EDITOR_REMOVED_MESSAGE);
+    }
   }, [editing, profilesKey]);
   useEffect(() => {
     if (editing !== null) dispatchIo({ type: "editorOpened" });
@@ -215,6 +229,16 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     return (
       <View style={styles.body}>
         <Text style={styles.h}>Profile settings are unreadable</Text>
+        {unavailableNotes(io).map((note) => (
+          <Text key={note} accessibilityRole="alert" style={styles.danger}>
+            {note}
+          </Text>
+        ))}
+        {state.status === "error" ? (
+          <Pressable accessibilityRole="button" onPress={() => void state.reload()} style={styles.button}>
+            <Text style={styles.buttonText}>Try again</Text>
+          </Pressable>
+        ) : null}
         <Pressable accessibilityRole="button" onPress={() => void state.reset()} style={styles.button}>
           <Text style={styles.buttonText}>Reset to defaults</Text>
         </Pressable>
@@ -327,6 +351,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   }
 
   function startEdit(profile: Profile) {
+    if (editBlocked(io)) return;
     editBase.current = profile;
     setEditing(profile.id);
     setEditName(profile.name);
@@ -335,18 +360,14 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   }
 
   async function commitEdit(id: string) {
-    const trimmedName = editName.trim();
-    if (!trimmedName) {
+    const live = profiles.find((profile) => profile.id === id);
+    const edited = live ? editedProfile(live, { name: editName, envText, providers }) : null;
+    if (live && !edited) {
       setAddMessage("A profile needs a name.");
       return;
     }
-    const envProviders = providers
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    const live = profiles.find((profile) => profile.id === id);
-    if (!live) {
-      setAddMessage("This profile was removed on another device.");
+    if (!live || !edited) {
+      setAddMessage(EDITOR_REMOVED_MESSAGE);
       setEditing(null);
       return;
     }
@@ -356,13 +377,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
       setAddMessage("This profile changed on another device. Review the draft and save again.");
       return;
     }
-    const ok = await save(
-      profiles.map((profile) =>
-        profile.id === id
-          ? { ...profile, name: trimmedName, env: parseEnv(envText), envProviders }
-          : profile,
-      ),
-    );
+    const ok = await save(profiles.map((profile) => (profile.id === id ? edited : profile)));
     if (ok) setEditing(null);
   }
 
@@ -529,7 +544,13 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
             </View>
           ) : (
             <View style={{ flexDirection: "row", gap: 16 }}>
-              <Pressable accessibilityRole="button" onPress={() => startEdit(profile)}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: editBlocked(io) }}
+                disabled={editBlocked(io)}
+                onPress={() => startEdit(profile)}
+                style={{ opacity: editBlocked(io) ? 0.4 : 1 }}
+              >
                 <Text style={styles.link}>Edit</Text>
               </Pressable>
               <Pressable

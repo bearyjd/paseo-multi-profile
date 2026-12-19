@@ -12,6 +12,8 @@ export interface ProfileIoState {
   exportSummary: string | null;
   exportError: string | null;
   copyFailed: boolean;
+  /** Counts the exports made, so a late copy result for an earlier export is ignored. */
+  exportSeq: number;
   importText: string;
   mode: ImportMode;
   /** The validated profiles for the text as it was checked. Null until a Check succeeds. */
@@ -29,6 +31,7 @@ export const initialProfileIoState: ProfileIoState = {
   exportSummary: null,
   exportError: null,
   copyFailed: false,
+  exportSeq: 0,
   importText: "",
   mode: "merge",
   checked: null,
@@ -44,7 +47,8 @@ export type ProfileIoAction =
   | { type: "exported"; text: string; summary: string }
   | { type: "exportFailed"; message: string }
   | { type: "exportDone" }
-  | { type: "copyFailed" }
+  | { type: "copyFailed"; seq: number }
+  | { type: "copied"; seq: number }
   | { type: "setText"; text: string }
   | { type: "setMode"; mode: ImportMode }
   | { type: "checkOk"; profiles: ImportedProfile[] }
@@ -70,13 +74,22 @@ export function profileIoReducer(state: ProfileIoState, action: ProfileIoAction)
     case "toggleEnv":
       return { ...state, ...clearedExport, includeEnv: !state.includeEnv };
     case "exported":
-      return { ...state, ...clearedExport, exportText: action.text, exportSummary: action.summary };
+      return {
+        ...state,
+        ...clearedExport,
+        exportText: action.text,
+        exportSummary: action.summary,
+        exportSeq: state.exportSeq + 1,
+      };
     case "exportFailed":
       return { ...state, ...clearedExport, exportError: action.message };
     case "exportDone":
       return { ...state, ...clearedExport };
     case "copyFailed":
-      return { ...state, copyFailed: true };
+      // A result for an export that is gone or replaced says nothing about the one shown now.
+      return state.exportText !== null && action.seq === state.exportSeq ? { ...state, copyFailed: true } : state;
+    case "copied":
+      return state.copyFailed && action.seq === state.exportSeq ? { ...state, copyFailed: false } : state;
     case "setText":
       if (state.applying) return state;
       return {
@@ -149,13 +162,51 @@ export function resolveEditing(editing: string | null, ids: readonly string[]): 
   return editing !== null && ids.includes(editing) ? editing : null;
 }
 
-/** The one message a screen reader should hear for the card now, or null. */
-export function announcementFor(state: ProfileIoState, plan: PlanResult | null): string | null {
-  const first = state.resultMessage ?? state.applyError ?? state.errors[0];
+/**
+ * The one message a screen reader should hear for the card now, or null: every validation problem,
+ * or the confirmation text while it is being asked.
+ */
+export function announcementFor(
+  state: ProfileIoState,
+  plan: PlanResult | null,
+  confirmation: string | null = null,
+): string | null {
+  if (state.confirming && confirmation) return confirmation;
+  const first = state.resultMessage ?? state.applyError ?? (state.errors.length > 0 ? state.errors.join(" ") : null);
   if (first) return first;
   if (!plan) return null;
   if (!plan.ok) return plan.message;
   return `Checked. ${describePlan(plan, state.mode).join(" ")}`;
+}
+
+/** The confirmation is on screen only while it exists; a stale flag must not hide every button. */
+export function confirmationShown(state: ProfileIoState, confirmation: string | null): boolean {
+  return state.confirming && confirmation !== null;
+}
+
+/** The editor and an import must not overlap: no new editor while an import is saving. */
+export function editBlocked(state: ProfileIoState): boolean {
+  return state.applying;
+}
+
+export const EDITOR_REMOVED_MESSAGE = "This profile was removed on another device.";
+
+/**
+ * The action for a change of the stored list's identity (its revision while ready, null while
+ * loading or unreadable), or null when it is the same. Passing through loading counts as a change.
+ */
+export function listChangeAction(previous: string | null, next: string | null): ProfileIoAction | null {
+  return previous !== next ? { type: "listChanged" } : null;
+}
+
+/** What the unreadable-settings screen should say about a kept import, or null. */
+export function unavailableNotes(state: ProfileIoState): string[] {
+  const notes: string[] = [];
+  if (state.applyError) notes.push(state.applyError);
+  if (state.importText.trim() !== "") {
+    notes.push("Your pasted import text is kept and comes back when the profiles can be read again.");
+  }
+  return notes;
 }
 
 export type ApplyOutcome =
