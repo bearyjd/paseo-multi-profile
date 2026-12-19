@@ -7,7 +7,7 @@ import {
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { assignProfile, saveImportedProfiles } from "./assign";
+import { assignWorkspace, saveImportedProfiles } from "./assign";
 import { copyText } from "@getpaseo/plugin/client/ui";
 import { ProfileIoCard } from "./profile-io";
 import { editedProfile } from "./profile-edit";
@@ -95,7 +95,7 @@ function AssignRow({
   async function assign(next: string | null) {
     setError(null);
     try {
-      await assignProfile(reference.hostId, paseo.workspaces.ref(reference), labels, next);
+      await assignWorkspace(reference, paseo.workspaces.ref(reference), labels, next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }

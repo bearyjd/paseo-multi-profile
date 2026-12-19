@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
-import { assignProfile, saveImportedProfiles } from "../client/assign";
+import { assignWorkspace, saveImportedProfiles } from "../client/assign";
 
 it("keeps profile imports and workspace assignments from overlapping on a host", async () => {
   let finishAssignment!: () => void;
-  const assignment = assignProfile("test-host", {
+  const assignment = assignWorkspace({ hostId: "test-host", key: "workspace" }, {
     setLabel: () => new Promise<void>((resolve) => { finishAssignment = resolve; }),
   }, ["profile:work"], null);
   let saves = 0;
@@ -15,7 +15,7 @@ it("keeps profile imports and workspace assignments from overlapping on a host",
   finishAssignment();
   await assignment;
   await expect(saveImportedProfiles("test-host", async () => {
-    await expect(assignProfile("test-host", { setLabel: async () => {} }, [], "work")).rejects.toThrow("Wait");
+    await expect(assignWorkspace({ hostId: "test-host", key: "workspace" }, { setLabel: async () => {} }, [], "work")).rejects.toThrow("Wait");
     return save();
   })).resolves.toBe(2);
 });
