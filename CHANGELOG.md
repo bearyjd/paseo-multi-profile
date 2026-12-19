@@ -4,6 +4,7 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+- Profiles screen: Export and Import for profiles. Export is text you copy and leaves environment values out unless you turn them on; Import checks the whole text first and applies it as Merge or Replace in one save, or not at all, and asks first when it would overwrite or delete environment values. Workspace labels and device settings are not changed.
 - Profiles sidebar: a filter box above the tree narrows projects and workspaces by name (case-insensitive substring), auto-expands what matches and offers a Clear filter button when nothing matches. It applies on top of the selected profile, Recent and Pinned, and is kept per device for the session only.
 
 ## [0.3.0] - 2026-12-18
