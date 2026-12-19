@@ -1,6 +1,6 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { type Dispatch, useEffect, useMemo } from "react";
+import { type Dispatch, useEffect, useMemo, useRef } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   type ImportMode,
@@ -17,6 +17,7 @@ import {
 import type { Profile } from "../shared/profiles";
 import {
   type ApplyController,
+  CopyQueue,
   type ProfileIoAction,
   type ProfileIoState,
   applyBlockReason,
@@ -99,6 +100,7 @@ export function ProfileIoCard({
   revision: string;
 }) {
   const toast = useToast();
+  const copies = useRef(new CopyQueue(copyText));
   const colors = theme.colors;
   const muted = { color: colors.foregroundMuted, fontSize: 12 } as const;
   const danger = { color: colors.statusDanger, fontSize: 13 } as const;
@@ -144,11 +146,13 @@ export function ProfileIoCard({
   async function copy() {
     if (!io.exportText) return;
     const seq = io.exportSeq;
-    try {
-      await copyText(io.exportText);
+    const withEnv = io.includeEnv;
+    const outcome = await copies.current.copy(io.exportText);
+    if (outcome === "superseded") return;
+    if (outcome === "copied") {
       dispatch({ type: "copied", seq });
-      toast.show(io.includeEnv ? "Copied, including environment values." : "Copied.");
-    } catch {
+      toast.show(withEnv ? "Copied, including environment values." : "Copied.");
+    } else {
       dispatch({ type: "copyFailed", seq });
     }
   }
@@ -343,7 +347,7 @@ export function ProfileIoCard({
           />
         ) : null}
       </View>
-      {editing ? <Text style={muted}>Finish or cancel editing a profile first.</Text> : null}
+      {(editing || removing) && blocked ? <Text style={muted}>{blocked}</Text> : null}
       {io.errors.length > 0 ? (
         <View accessibilityRole="alert" accessibilityLiveRegion="assertive" style={{ gap: 4 }}>
           {io.errors.map((error, index) => (

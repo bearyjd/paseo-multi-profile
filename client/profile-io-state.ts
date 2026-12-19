@@ -154,8 +154,8 @@ export function profileIoReducer(state: ProfileIoState, action: ProfileIoAction)
       );
     case "applyFailed":
       return say(
-        { ...state, applying: false, confirming: null, applyError: `Not imported. ${action.message}` },
-        `Not imported. ${action.message}`,
+        { ...state, applying: false, confirming: null, applyError: `Import not confirmed. ${action.message}` },
+        `Import not confirmed. ${action.message}`,
       );
     case "listChanged":
     case "editorOpened": {
@@ -245,6 +245,29 @@ export function unavailableNotes(state: ProfileIoState, settingsStatus: string):
   return notes;
 }
 
+/**
+ * Clipboard writes one after another, so the last one asked for is the last one written. A write
+ * that is no longer the latest reports "superseded" and shows no notice.
+ */
+export class CopyQueue {
+  private tail: Promise<unknown> = Promise.resolve();
+  private latest = 0;
+
+  constructor(private readonly write: (text: string) => Promise<unknown>) {}
+
+  copy(text: string): Promise<"copied" | "failed" | "superseded"> {
+    const mine = ++this.latest;
+    const run = this.tail.then(
+      () => this.write(text),
+    );
+    this.tail = run.catch(() => undefined);
+    return run.then(
+      () => (mine === this.latest ? "copied" : "superseded"),
+      () => (mine === this.latest ? "failed" : "superseded"),
+    );
+  }
+}
+
 export type ApplyOutcome =
   | { status: "busy" }
   | { status: "saved" }
@@ -277,7 +300,7 @@ export class ApplyController {
       const saved = await this.deps.save(next, revision);
       if (saved) return { status: "saved" };
       let message =
-        "Not imported. Profiles changed on another device or could not be saved. Your text is kept; press Check and try again.";
+        "Import not confirmed. Profiles changed on another device or could not be saved, or the answer was lost. Your text is kept. Check the profile list, then press Check and try again if it is unchanged.";
       try {
         await this.deps.reload();
       } catch {

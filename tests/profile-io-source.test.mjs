@@ -51,6 +51,25 @@ describe("profile import and export source checks", () => {
     );
   });
 
+  it("the confirmation buttons are wired to the controller and to cancel", () => {
+    const card = read("client/profile-io.tsx");
+    // Apply asks first when there is a confirmation text, else applies.
+    expect(card).toMatch(/label=\{applyLabel\}[\s\S]*?type: "requestConfirm", key, announce: confirmation[\s\S]*?: void apply\(\)/);
+    // The confirm button applies; Cancel drops the answer.
+    expect(card).toMatch(/label=\{confirmLabel\}[^>]*onPress=\{\(\) => void apply\(\)\}/);
+    expect(card).toMatch(/label="Cancel"[^>]*onPress=\{\(\) => dispatch\(\{ type: "cancelConfirm" \}\)\}/);
+  });
+
+  it("removals are counted, the unreadable screen scrolls, and the card shows why Apply waits", () => {
+    const screen = read("client/manage.tsx");
+    const card = read("client/profile-io.tsx");
+    expect(screen).toMatch(/const removing = removals > 0/);
+    expect(screen).toMatch(/setRemovals\(\(count\) => count \+ 1\)[\s\S]*?finally \{\s*setRemovals\(\(count\) => count - 1\)/);
+    expect(screen).toMatch(/<ScrollView contentContainerStyle=\{styles\.body\}[^>]*>\s*<Text style=\{styles\.h\}>Profile settings are unreadable/);
+    expect(card).toMatch(/\(editing \|\| removing\) && blocked \? <Text style=\{muted\}>\{blocked\}<\/Text>/);
+    expect(card).toMatch(/new CopyQueue\(copyText\)/);
+  });
+
   it("the screen cancels confirmation on list change or editor open, and leaves a removed editor", () => {
     const source = read("client/manage.tsx");
     expect(source).toMatch(/listChangeAction\([\s\S]*dispatchIo\(change\)/);
@@ -86,8 +105,7 @@ describe("profile import and export source checks", () => {
     expect(card).toMatch(/<Text key=\{io\.announcement\?\.seq\}[^>]*>\s*\{plan\.message\}/);
     expect(card).toMatch(/boundConfirmationKey\(confirmationKey\(okPlan, io\.mode\), revision\)/);
     // Import waits for a removal that is still clearing labels.
-    expect(screen).toMatch(/setRemoving\(true\)[\s\S]*?finally \{\s*setRemoving\(false\)/);
-    expect(screen).toMatch(/removing=\{removing\}/);
+        expect(screen).toMatch(/removing=\{removing\}/);
     expect(card).toMatch(/applyBlockReason\(io, \{ editing, removing,/);
     // The by-hand fallback points at the text below the message, and the switch hint carries the risk.
     expect(card).toMatch(/Select the text below/);

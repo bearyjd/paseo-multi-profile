@@ -167,7 +167,7 @@ Atomicity: the only write is one `state.save({ profiles: result }, state.revisio
 
 ### 6.1 Concurrent edits
 
-`state.save` is revision-guarded. If another client saved after this screen last read, the save returns false; the card calls `state.reload()` inside its own try/catch (as `save` in `manage.tsx` does today, but `reload` can also reject, which must not escape as an unhandled rejection; a failed reload adds `Could not reload the profiles either.` to the message), keeps the pasted text and the Check result invalid, and shows: `Not imported. Profiles changed on another device or could not be saved. Your text is kept; press Check and try again.` The preview is recomputed from the reloaded profiles, so the user sees the new counts before retrying.
+`state.save` is revision-guarded. If another client saved after this screen last read, the save returns false; the card calls `state.reload()` inside its own try/catch (as `save` in `manage.tsx` does today, but `reload` can also reject, which must not escape as an unhandled rejection; a failed reload adds `Could not reload the profiles either.` to the message), keeps the pasted text and the Check result invalid, and shows: `Import not confirmed. Profiles changed on another device or could not be saved, or the answer was lost. Your text is kept. Check the profile list, then press Check and try again if it is unchanged.` The preview is recomputed from the reloaded profiles, so the user sees the new counts before retrying.
 
 ### 6.2 An open profile editor
 
@@ -410,3 +410,17 @@ All seven findings were checked against the code and held up; none was rejected.
 | 31 | Low: the switch hint omits the clipboard and trusted-destination risk | Accept. The on-state hint carries both. | Source test |
 | 32 | Low: the copy-failed message says "above" while the text is below | Accept. Says "below". | Source test |
 | 33 | Low: no test widens a nonempty provider list | Accept. Test widens `["claude"]` to `["claude","codex"]` and expects one change. | Test fails with the broadening check removed |
+
+### Round 6 (Codex review of the branch)
+
+All seven findings were checked against the code and held up; none was rejected. Each test was run against a scratch copy with the fix reverted and failed there, except the confirmation-button wiring test, which pins existing wiring.
+
+| # | Finding | Decision | Evidence |
+| --- | --- | --- | --- |
+| 34 | High: overlapping removals, the first to finish re-enables Import | Accept. `removals` is a counter; `removing` is true while any removal is outstanding. | Source wiring test |
+| 35 | High: a false save does not prove nothing was stored (Paseo 0.17.4 turns any rejection, including a lost response, into false) | Accept. The host cannot tell the cases apart, so the message no longer says "Not imported": it says "Import not confirmed", names the lost-answer case and tells the user to check the list first. | Controller and reducer tests |
+| 36 | Medium: overlapping clipboard writes can leave the older export on the clipboard | Accept. `CopyQueue` runs writes in order and reports only the latest one's result. | `CopyQueue` tests |
+| 37 | Medium: a duplicate id bypasses message truncation | Accept. The id goes through `printable(id, 40)`. | 100,000-character duplicate id test |
+| 38 | Medium: the unreadable screen does not scroll | Accept. It is a `ScrollView`. | Source wiring test |
+| 39 | Low: the removal block reason is never shown | Accept. The card shows the block reason while editing or removing. | Source wiring test |
+| 40 | Low: the confirmation test passes if the button's `onPress` is removed | Accept. Source test pins the Apply, confirm and Cancel button handlers. | Source test |

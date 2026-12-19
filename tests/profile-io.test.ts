@@ -253,6 +253,12 @@ describe("parseProfileDocument", () => {
     ]);
   });
 
+  it("bounds the duplicate id in the message", () => {
+    const id = `a${"b".repeat(100000)}`;
+    const [message] = errorsOf(doc([{ id, name: "A" }, { id, name: "B" }]));
+    expect(message.length).toBeLessThan(220);
+  });
+
   it("rejects bad env keys without echoing keys or values", () => {
     for (const key of ["1A", "A B", "A=B", "", "constructor", "__proto__"]) {
       const text = `{"format":"${PROFILE_IO_FORMAT}","version":1,"includesEnv":true,"profiles":[{"id":"a","name":"A","env":{${JSON.stringify(key)}:"hunter2"},"envProviders":[]}]}`;

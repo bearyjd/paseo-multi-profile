@@ -160,7 +160,9 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   // returns below, because those returns unmount every child and would lose a pasted text.
   const [io, dispatchIo] = useReducer(profileIoReducer, initialProfileIoState);
   const ioWrites = useRef<{ save(next: Profile[], revision: string): Promise<boolean>; reload(): Promise<void> } | null>(null);
-  const [removing, setRemoving] = useState(false);
+  // Counts removals still clearing labels; an import waits for all of them.
+  const [removals, setRemovals] = useState(0);
+  const removing = removals > 0;
   const ioController = useRef<ApplyController | null>(null);
   ioController.current ??= new ApplyController({
     save: (next, revision) => ioWrites.current!.save(next, revision),
@@ -235,7 +237,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   if (state.status === "loading") return <Text style={styles.muted}>Loading…</Text>;
   if (state.status !== "ready") {
     return (
-      <View style={styles.body}>
+      <ScrollView contentContainerStyle={styles.body} style={styles.screen}>
         <Text style={styles.h}>Profile settings are unreadable</Text>
         {unavailableNotes(io, state.status).map((note) => (
           <Text key={note} accessibilityRole="alert" style={styles.danger}>
@@ -254,7 +256,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
         <Pressable accessibilityRole="button" onPress={() => void state.reset()} style={styles.button}>
           <Text style={styles.buttonText}>Reset to defaults</Text>
         </Pressable>
-      </View>
+      </ScrollView>
     );
   }
 
@@ -351,11 +353,11 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
 
   /** Removes the profile, then clears its label from the workspaces that still carry it. */
   async function remove(id: string) {
-    setRemoving(true);
+    setRemovals((count) => count + 1);
     try {
       await removeProfile(id);
     } finally {
-      setRemoving(false);
+      setRemovals((count) => count - 1);
     }
   }
 

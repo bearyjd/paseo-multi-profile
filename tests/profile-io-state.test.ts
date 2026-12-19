@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ApplyController,
+  CopyQueue,
   EDITOR_REMOVED_MESSAGE,
   checkAnnouncement,
   confirmationSatisfied,
@@ -141,7 +142,7 @@ describe("profileIoReducer", () => {
     const refused = profileIoReducer(started, { type: "applyRefused", message: "no" });
     expect(refused).toMatchObject({ importText: "t", checked: null, applying: false, applyError: "no", resultMessage: null });
     const failed = profileIoReducer(started, { type: "applyFailed", message: "boom" });
-    expect(failed).toMatchObject({ importText: "t", applying: false, applyError: "Not imported. boom" });
+    expect(failed).toMatchObject({ importText: "t", applying: false, applyError: "Import not confirmed. boom" });
     expect(failed.resultMessage).toBeNull();
   });
 });
@@ -175,7 +176,7 @@ describe("ApplyController", () => {
     expect(outcome).toEqual({
       status: "refused",
       message:
-        "Not imported. Profiles changed on another device or could not be saved. Your text is kept; press Check and try again.",
+        "Import not confirmed. Profiles changed on another device or could not be saved, or the answer was lost. Your text is kept. Check the profile list, then press Check and try again if it is unchanged.",
     });
   });
 
@@ -332,7 +333,7 @@ describe("review fixes (round 2)", () => {
     const refused = run([{ type: "applyRefused", message: "Not imported. Changed." }], asked);
     expect(refused.announcement?.text).toBe("Not imported. Changed.");
     expect(refused.announcement!.seq).toBeGreaterThan(asked.announcement!.seq);
-    expect(run([{ type: "applyFailed", message: "boom" }], asked).announcement?.text).toBe("Not imported. boom");
+    expect(run([{ type: "applyFailed", message: "boom" }], asked).announcement?.text).toBe("Import not confirmed. boom");
     expect(run([{ type: "applySucceeded", submitted: "t", message: "Imported: 1." }], asked).announcement?.text).toBe(
       "Imported: 1.",
     );
@@ -418,5 +419,41 @@ describe("review fixes (round 2)", () => {
 
   it("names the removed-editor message once", () => {
     expect(EDITOR_REMOVED_MESSAGE).toBe("This profile was removed on another device.");
+  });
+});
+
+describe("CopyQueue", () => {
+  it("writes in order, so the last copy asked for is the last written", async () => {
+    const written: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    const queue = new CopyQueue(async (text) => {
+      if (text === "with-env") await gate;
+      written.push(text);
+    });
+    const first = queue.copy("with-env");
+    const second = queue.copy("sanitized");
+    releaseFirst();
+    expect(await first).toBe("superseded");
+    expect(await second).toBe("copied");
+    expect(written).toEqual(["with-env", "sanitized"]);
+  });
+
+  it("reports a failure only for the latest copy and keeps going after one", async () => {
+    let fail = true;
+    const queue = new CopyQueue(async () => {
+      if (fail) throw new Error("denied");
+    });
+    expect(await queue.copy("a")).toBe("failed");
+    fail = false;
+    expect(await queue.copy("b")).toBe("copied");
+  });
+});
+
+describe("removal and import wiring", () => {
+  it("tells the user why Apply waits for a removal", () => {
+    expect(applyBlockReason(initialProfileIoState, { editing: false, removing: true, nothingToChange: false })).toBe(
+      "Wait for the profile removal to finish.",
+    );
   });
 });

@@ -275,7 +275,7 @@ export function parseProfileDocument(text: string): ParseResult {
     const position = index + 1;
     const earlier = firstSeen.get(profile.id);
     if (earlier === undefined) firstSeen.set(profile.id, position);
-    else errors.push(`Profile ${position}: the id "${profile.id}" is already used by profile ${earlier}.`);
+    else errors.push(`Profile ${position}: the id "${printable(profile.id, 40)}" is already used by profile ${earlier}.`);
     for (const problem of profileProblems(profile, false)) errors.push(`Profile ${position}: ${IMPORT_REASON[problem]}`);
     // Rebuilt from validated values only, one key at a time.
     const env: Record<string, string> = {};
