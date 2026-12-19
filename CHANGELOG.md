@@ -4,6 +4,8 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+- Profiles: select several workspaces on the Profiles screen and assign them to one profile, or clear their profile (with confirmation), in one action. Every change is checked against the host afterwards, failed workspaces stay selected so you can retry, and Undo restores the previous profiles. Assigning a workspace from the sidebar no longer interleaves with an assignment in progress.
+
 ## [0.3.0] - 2026-12-18
 
 - Profiles sidebar: new Recent and Pinned views, with the Recent limit (1 to 100, default 5) set on the Profiles screen.

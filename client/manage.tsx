@@ -6,8 +6,10 @@ import {
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
-import { useMemo, useRef, useState } from "react";
-import { assignProfile } from "./assign";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { assignProfileQueued } from "./assign";
+import { getHostState, isProfileBusy, subscribe } from "./assign-lock";
+import { ResultCard, SelectBar, SelectHeader, SelectRows, useBulkAssign } from "./bulk-assign-ui";
 import { removalMessage } from "./project-sections";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
@@ -23,6 +25,8 @@ import {
   profilesSettings,
   uniqueProfileId,
 } from "../shared/profiles";
+
+const NO_PROFILES: readonly Profile[] = [];
 
 /** A grip that reports vertical drag distance. Plain PanResponder, so it works on web and native. */
 function DragHandle({
@@ -74,6 +78,7 @@ function AssignRow({
   const workspace = useWorkspace(reference);
   const paseo = usePaseo();
   const [error, setError] = useState<string | null>(null);
+  const busy = useSyncExternalStore(subscribe, () => getHostState(reference.hostId).run !== null);
   if (!workspace) return null;
   const current = profileOfKnown(workspace.labels, new Set(profiles.map((profile) => profile.id)));
   const labels = workspace.labels;
@@ -81,7 +86,7 @@ function AssignRow({
   async function assign(next: string | null) {
     setError(null);
     try {
-      await assignProfile(paseo.workspaces.ref(reference), labels, next);
+      await assignProfileQueued(reference.hostId, reference.key, paseo.workspaces.ref(reference), labels, next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -103,10 +108,12 @@ function AssignRow({
             <Pressable
               key={option.id ?? "none"}
               accessibilityRole="button"
-              accessibilityState={{ selected }}
+              accessibilityState={{ selected, disabled: busy }}
               accessibilityLabel={`Set ${workspace.title ?? workspace.name} to ${option.name}`}
+              disabled={busy}
               onPress={() => void assign(option.id)}
               style={{
+                opacity: busy ? 0.5 : 1,
                 paddingVertical: 5,
                 paddingHorizontal: 12,
                 borderRadius: 12,
@@ -148,6 +155,11 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   /** The profile as it was when the editor opened, to notice another client changing it. */
   const editBase = useRef<Profile | null>(null);
   const [drag, setDrag] = useState<{ id: string; dy: number } | null>(null);
+  // Per device, in memory: whether a text input has focus (the pinned bar steps aside) and the bar's measured height.
+  const [typing, setTyping] = useState(false);
+  const [barHeight, setBarHeight] = useState(0);
+  const focusProps = { onFocus: () => setTyping(true), onBlur: () => setTyping(false) };
+  const bulk = useBulkAssign(state.status === "ready" ? state.values.profiles : NO_PROFILES);
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
   // One group per label in use; used to avoid reusing the id of a removed profile.
   const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
@@ -331,10 +343,12 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     if (ok) setEditing(null);
   }
 
+  const showBar = bulk.selectMode && !typing;
   return (
+    <View style={styles.screen}>
     <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.body}
+      style={{ flex: 1 }}
+      contentContainerStyle={[styles.body, showBar ? { paddingBottom: barHeight + 16 } : null]}
       keyboardShouldPersistTaps="handled"
       scrollEnabled={drag === null}
     >
@@ -375,6 +389,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
             onChangeText={setRecentLimit}
             onSubmitEditing={() => void saveRecentLimit()}
             style={styles.input}
+            {...focusProps}
           />
           <Pressable
             accessibilityRole="button"
@@ -456,6 +471,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
                 onChangeText={setEditName}
                 accessibilityLabel={`Name of ${profile.name}`}
                 style={styles.input}
+                {...focusProps}
                 placeholderTextColor={theme.colors.foregroundMuted}
                 placeholder="Profile name"
               />
@@ -471,6 +487,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
                 autoCapitalize="none"
                 autoCorrect={false}
                 style={[styles.input, { minHeight: 90 }]}
+                {...focusProps}
                 placeholderTextColor={theme.colors.foregroundMuted}
                 placeholder="ANTHROPIC_API_KEY=sk-..."
               />
@@ -480,6 +497,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
                 accessibilityLabel="Limit to providers"
                 autoCapitalize="none"
                 style={styles.input}
+                {...focusProps}
                 placeholderTextColor={theme.colors.foregroundMuted}
                 placeholder="Limit to providers, comma separated (blank = all)"
               />
@@ -497,12 +515,13 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
               <Pressable accessibilityRole="button" onPress={() => startEdit(profile)}>
                 <Text style={styles.link}>Edit</Text>
               </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void remove(profile.id)}
-              >
-                <Text style={styles.danger}>Remove</Text>
-              </Pressable>
+              {isProfileBusy(bulk.hostId, profile.id) ? (
+                <Text style={styles.muted}>{`Assignment to ${profile.name} in progress.`}</Text>
+              ) : (
+                <Pressable accessibilityRole="button" onPress={() => void remove(profile.id)}>
+                  <Text style={styles.danger}>Remove</Text>
+                </Pressable>
+              )}
             </View>
           )}
         </View>
@@ -515,6 +534,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
           placeholder="New profile name"
           placeholderTextColor={theme.colors.foregroundMuted}
           style={styles.input}
+          {...focusProps}
           onSubmitEditing={() => void add()}
         />
         <Pressable accessibilityRole="button" onPress={() => void add()} style={styles.button}>
@@ -525,24 +545,39 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
       </View>
       <Text style={[styles.h, { marginTop: 8 }]}>Assign workspaces</Text>
       <Text style={styles.muted}>
-        Pick a profile for each workspace. None clears its assignment.
+        {bulk.selectMode
+          ? "Select workspaces, then choose a profile for all of them. Clear profile removes their assignment."
+          : "Pick a profile for each workspace. None clears its assignment."}
       </Text>
+      <ResultCard c={bulk} theme={theme} cardStyle={styles.card} />
       <View style={styles.card}>
         {projects.length === 0 ? (
           <Text style={styles.muted}>No workspaces yet.</Text>
         ) : (
-          projects.map((project) => (
-            <View key={project.key}>
-              <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600" }}>
-                {project.title}
-              </Text>
-              {project.items.map((reference) => (
-                <AssignRow key={reference.key} reference={reference} profiles={profiles} theme={theme} />
-              ))}
-            </View>
-          ))
+          <>
+            <SelectHeader c={bulk} theme={theme} />
+            {bulk.selectMode && profiles.length === 0 ? (
+              <Text style={styles.muted}>Add a profile above to assign workspaces to it.</Text>
+            ) : null}
+            {bulk.selectMode ? (
+              <SelectRows c={bulk} theme={theme} />
+            ) : (
+              projects.map((project) => (
+                <View key={project.key}>
+                  <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600" }}>
+                    {project.title}
+                  </Text>
+                  {project.items.map((reference) => (
+                    <AssignRow key={reference.key} reference={reference} profiles={profiles} theme={theme} />
+                  ))}
+                </View>
+              ))
+            )}
+          </>
         )}
       </View>
     </ScrollView>
+    {showBar ? <SelectBar c={bulk} profiles={profiles} theme={theme} onLayoutHeight={setBarHeight} /> : null}
+    </View>
   );
 }

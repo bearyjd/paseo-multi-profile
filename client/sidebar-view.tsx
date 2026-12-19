@@ -14,7 +14,7 @@ import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { projectSections } from "./project-sections";
 import { displayedHistory, mergeVisits, queueVisit, unsavedVisits } from "./visit-history";
-import { assignProfile } from "./assign";
+import { assignProfileQueued } from "./assign";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import {
   ALL_PROFILES,
@@ -120,7 +120,7 @@ function WorkspaceRow({
   async function assign(next: string | null) {
     setError(null);
     try {
-      await assignProfile(paseo.workspaces.ref(reference), labels, next);
+      await assignProfileQueued(reference.hostId, reference.key, paseo.workspaces.ref(reference), labels, next);
       setOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

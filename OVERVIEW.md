@@ -6,7 +6,7 @@ Right click a workspace, or long press it on a touch screen, to move it to anoth
 
 ## Setup
 
-Turn the view on under Settings > Sidebar > Sidebar view. Add, rename, reorder by dragging, and remove profiles from the Profiles item in the sidebar header. The same screen lists every workspace so you can assign each one. Two profiles, Home and Work, exist by default. The New workspace screen gets a Profile field that starts on the profile your device is viewing.
+Turn the view on under Settings > Sidebar > Sidebar view. Add, rename, reorder by dragging, and remove profiles from the Profiles item in the sidebar header. The same screen lists every workspace so you can assign each one. Select lets you pick several workspaces and assign them to one profile (or clear their profile) in one action, with Undo for the last change. Two profiles, Home and Work, exist by default. The New workspace screen gets a Profile field that starts on the profile your device is viewing.
 
 Requires Paseo 0.17.4 or later.
 

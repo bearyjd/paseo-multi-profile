@@ -1,0 +1,406 @@
+import type { WorkspaceRef } from "@getpaseo/plugin/client";
+import { type RunHandle, tryBeginRun } from "./assign-lock";
+import {
+  assignmentPlan,
+  profileLabel,
+  profileLabelsOf,
+  PROFILE_LABEL_PREFIX,
+} from "../shared/profiles";
+
+/** Bulk profile assignment: pure orchestration with no React. The host is reached only through `Io`. */
+
+/** One workspace in the picker. `key` is the workspace key (unique per host). */
+export type Item = {
+  key: string;
+  ref: WorkspaceRef;
+  title: string;
+  projectKey: string;
+  projectTitle: string;
+};
+
+/** `restore` puts exact label sets back (Undo). `expected` is what the earlier run left behind. */
+export type Target =
+  | { kind: "assign"; id: string }
+  | { kind: "clear" }
+  | { kind: "restore"; entries: Readonly<Record<string, { labels: readonly string[]; expected: readonly string[] }>> };
+
+export type BulkOutcome = {
+  key: string;
+  title: string;
+  projectTitle: string;
+  status: "assigned" | "unchanged" | "failed";
+  reason?: string;
+  /** Profile labels read live just before the first write. */
+  before: string[];
+  /** Profile labels observed last; null when the workspace could not be read. */
+  after: string[] | null;
+  item: Item;
+};
+
+export type Io = {
+  /** The workspace's current labels from the host, or null when it no longer exists. Throws when unreadable. */
+  readLabels(item: Item): Promise<string[] | null>;
+  write(item: Item, label: string, assigned: boolean): Promise<void>;
+  /** Reads the latest profile list, not one captured when the button was pressed. */
+  profileExists(id: string): boolean;
+  lock<T>(key: string, fn: () => Promise<T>): Promise<T>;
+};
+
+export const BULK_CONCURRENCY = 4;
+
+// ---- selection (sets of workspace keys; callers never mutate) ----
+
+export function toggleKey(selected: ReadonlySet<string>, key: string): Set<string> {
+  const next = new Set(selected);
+  if (!next.delete(key)) next.add(key);
+  return next;
+}
+
+const inProject = (items: readonly Item[], projectKey: string) =>
+  items.filter((item) => item.projectKey === projectKey);
+
+export function projectFullySelected(selected: ReadonlySet<string>, items: readonly Item[], projectKey: string): boolean {
+  const own = inProject(items, projectKey);
+  return own.length > 0 && own.every((item) => selected.has(item.key));
+}
+
+export function selectProject(selected: ReadonlySet<string>, items: readonly Item[], projectKey: string): Set<string> {
+  const next = new Set(selected);
+  for (const item of inProject(items, projectKey)) next.add(item.key);
+  return next;
+}
+
+export function clearProject(selected: ReadonlySet<string>, items: readonly Item[], projectKey: string): Set<string> {
+  const next = new Set(selected);
+  for (const item of inProject(items, projectKey)) next.delete(item.key);
+  return next;
+}
+
+export function toggleProject(selected: ReadonlySet<string>, items: readonly Item[], projectKey: string): Set<string> {
+  return projectFullySelected(selected, items, projectKey)
+    ? clearProject(selected, items, projectKey)
+    : selectProject(selected, items, projectKey);
+}
+
+export function pruneSelection(selected: ReadonlySet<string>, listed: Iterable<string>): Set<string> {
+  const keep = new Set(listed);
+  return new Set([...selected].filter((key) => keep.has(key)));
+}
+
+// ---- the runner ----
+
+const sameSet = (a: readonly string[], b: readonly string[]) => {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((value) => right.has(value));
+};
+
+const unique = (labels: readonly string[]) => [...new Set(labels)];
+const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)).trim() || "unknown error";
+const sleep = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+
+export type RunOptions = {
+  hostId: string;
+  items: readonly Item[];
+  target: Target;
+  io: Io;
+  concurrency?: number;
+  onProgress?(done: number, total: number): void;
+  /** Profile name for messages that name observed profiles; defaults to the id. */
+  nameOf?(id: string): string;
+  /** Wait before the single retry of a read that failed while settling. */
+  retryDelayMs?: number;
+  /** Refuse to start while a run is active on the host (default). Tests of the lock turn it off. */
+  guard?: boolean;
+};
+
+const COULD_NOT_CONFIRM = "could not confirm the result; check this workspace and try again";
+
+/**
+ * Makes every item belong to the target. Per workspace, under the shared lock: read the live
+ * labels, write, then re-read and judge by what the host now holds. A rejected call never decides
+ * the outcome, because the host may have applied it before the connection dropped.
+ * Returns null when another run is active on the host.
+ */
+export async function runBulkAssign(options: RunOptions): Promise<BulkOutcome[] | null> {
+  const { hostId, items, target, io, onProgress } = options;
+  let handle: RunHandle | null = null;
+  if (options.guard !== false) {
+    handle = tryBeginRun(hostId, target, items.length);
+    if (!handle) return null;
+  }
+  const outcomes: BulkOutcome[] = new Array(items.length);
+  let done = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      const item = items[index];
+      outcomes[index] = await io.lock(item.key, () => processOne(item, options)).catch(
+        (cause): BulkOutcome => failed(item, [], null, errorText(cause)),
+      );
+      done++;
+      handle?.progress(done);
+      onProgress?.(done, items.length);
+    }
+  };
+  try {
+    const width = Math.max(1, Math.min(options.concurrency ?? BULK_CONCURRENCY, items.length));
+    await Promise.all(Array.from({ length: width }, worker));
+  } finally {
+    handle?.end();
+  }
+  return outcomes;
+}
+
+function failed(item: Item, before: string[], after: string[] | null, reason: string): BulkOutcome {
+  return { key: item.key, title: item.title, projectTitle: item.projectTitle, status: "failed", reason, before, after, item };
+}
+
+function succeeded(item: Item, status: "assigned" | "unchanged", before: string[], after: string[]): BulkOutcome {
+  return { key: item.key, title: item.title, projectTitle: item.projectTitle, status, before, after, item };
+}
+
+/** The profile labels the workspace must end with, and the edits to get there from `live`. */
+function desiredFor(target: Target, item: Item): { desired: string[]; expected: readonly string[] | null } {
+  if (target.kind === "assign") return { desired: [profileLabel(target.id)], expected: null };
+  if (target.kind === "clear") return { desired: [], expected: null };
+  const entry = target.entries[item.key];
+  return { desired: unique(entry?.labels ?? []), expected: entry?.expected ?? [] };
+}
+
+function planFor(target: Target, live: readonly string[], desired: readonly string[]): { add: string[]; remove: string[] } {
+  if (target.kind === "assign") {
+    const plan = assignmentPlan(live, target.id);
+    return { add: plan.add ? [plan.add] : [], remove: plan.remove };
+  }
+  if (target.kind === "clear") return { add: [], remove: assignmentPlan(live, null).remove };
+  const current = profileLabelsOf(live);
+  return {
+    add: desired.filter((label) => !current.includes(label)),
+    remove: current.filter((label) => !desired.includes(label)),
+  };
+}
+
+async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome> {
+  const { io, target } = options;
+  const retryDelay = options.retryDelayMs ?? 500;
+  const nameOf = options.nameOf ?? ((id: string) => id);
+  const names = (labels: readonly string[]) =>
+    labels.map((label) => nameOf(label.slice(PROFILE_LABEL_PREFIX.length))).join(", ");
+
+  // 1. Live read, inside the lock.
+  let live: string[] | null;
+  try {
+    live = await io.readLabels(item);
+  } catch {
+    return failed(item, [], null, COULD_NOT_CONFIRM);
+  }
+  if (live === null) return failed(item, [], null, "workspace no longer exists");
+  const before = unique(profileLabelsOf(live));
+  if (target.kind === "assign" && !io.profileExists(target.id)) {
+    return failed(item, before, before, "profile was removed");
+  }
+  const { desired, expected } = desiredFor(target, item);
+  if (expected && !sameSet(before, expected)) {
+    return failed(item, before, before, "changed since; left as is");
+  }
+  const plan = planFor(target, live, desired);
+  if (plan.add.length === 0 && plan.remove.length === 0) return succeeded(item, "unchanged", before, before);
+
+  // 2. Writes: adds first. An assignment stops at its first rejection; a clear keeps removing.
+  let firstError: unknown = null;
+  const edits = [
+    ...plan.add.map((label) => ({ label, assigned: true })),
+    ...plan.remove.map((label) => ({ label, assigned: false })),
+  ];
+  for (const edit of edits) {
+    try {
+      await io.write(item, edit.label, edit.assigned);
+    } catch (cause) {
+      firstError ??= cause;
+      if (target.kind !== "clear") break;
+    }
+  }
+
+  // 3. Verify by reading, only when every write resolved.
+  if (firstError === null) {
+    try {
+      const after = await io.readLabels(item);
+      if (after === null) return failed(item, before, null, "workspace no longer exists");
+      const profiles = unique(profileLabelsOf(after));
+      if (sameSet(profiles, desired)) return succeeded(item, "assigned", before, profiles);
+    } catch {
+      // Fall through to settle, which retries the read.
+    }
+  }
+
+  // 4. Settle: observe what the host holds, then repair toward `before` when that is safe.
+  const read = async (): Promise<string[] | null | "unreadable"> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await io.readLabels(item);
+      } catch {
+        if (attempt === 0) await sleep(retryDelay);
+      }
+    }
+    return "unreadable";
+  };
+  const reasonText = firstError === null ? "unknown error" : errorText(firstError);
+  const observedOnce = await read();
+  if (observedOnce === "unreadable") return failed(item, before, null, COULD_NOT_CONFIRM);
+  if (observedOnce === null) return failed(item, before, null, "workspace no longer exists");
+  const observed = unique(profileLabelsOf(observedOnce));
+  if (sameSet(observed, desired)) return succeeded(item, "assigned", before, observed);
+
+  const addedTarget = desired.some((label) => observed.includes(label) && !before.includes(label));
+  let finalLabels = observed;
+  if (target.kind !== "clear") {
+    const restoreAdds = before.filter((label) => !observed.includes(label));
+    const restoreRemoves = observed.filter((label) => !before.includes(label));
+    for (const [label, assigned] of [
+      ...restoreAdds.map((label) => [label, true] as const),
+      ...restoreRemoves.map((label) => [label, false] as const),
+    ]) {
+      try {
+        await io.write(item, label, assigned);
+      } catch {
+        // The re-read below decides what state this left behind.
+      }
+    }
+    const again = await read();
+    if (again === "unreadable") return failed(item, before, null, COULD_NOT_CONFIRM);
+    if (again === null) return failed(item, before, null, "workspace no longer exists");
+    finalLabels = unique(profileLabelsOf(again));
+    if (sameSet(finalLabels, desired)) return succeeded(item, "assigned", before, finalLabels);
+  }
+
+  if (sameSet(finalLabels, before)) {
+    return failed(item, before, finalLabels, addedTarget ? "change undone" : `no change: ${reasonText}`);
+  }
+  const foreign = finalLabels.filter((label) => !before.includes(label) && !desired.includes(label));
+  if (foreign.length > 0) {
+    return failed(item, before, finalLabels, "another device changed this workspace; press again");
+  }
+  return failed(item, before, finalLabels, `now has ${names(finalLabels)}; press again to fix`);
+}
+
+// ---- messages ----
+
+const plural = (n: number) => (n === 1 ? "workspace" : "workspaces");
+
+/** `<project> / <title>`, with an ordinal when two entries would otherwise read the same. */
+export function identities(outcomes: readonly { projectTitle: string; title: string }[]): string[] {
+  const base = outcomes.map((o) => `${o.projectTitle} / ${o.title}`);
+  const total = new Map<string, number>();
+  for (const text of base) total.set(text, (total.get(text) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return base.map((text) => {
+    if ((total.get(text) ?? 0) < 2) return text;
+    const n = (seen.get(text) ?? 0) + 1;
+    seen.set(text, n);
+    return `${text} (${n})`;
+  });
+}
+
+/** Profile names for chips and messages; two profiles with one name get ` (<id>)` appended. */
+export function profileDisplayNames(profiles: readonly { id: string; name: string }[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const profile of profiles) counts.set(profile.name, (counts.get(profile.name) ?? 0) + 1);
+  return new Map(
+    profiles.map((profile) => [profile.id, (counts.get(profile.name) ?? 0) > 1 ? `${profile.name} (${profile.id})` : profile.name]),
+  );
+}
+
+export const RETRY_FOOTER = "Failed workspaces are still selected. Choose a profile above to try again.";
+export const SUCCEEDED_LIMIT = 10;
+export const FAILED_LIMIT = 5;
+
+export type BulkSummary = {
+  headline: string;
+  /** The "already had" line, or null. */
+  already: string | null;
+  succeeded: string[];
+  failed: string[];
+  failedTotal: number;
+  footer: string | null;
+};
+
+/** The exact copy shown after a run. `profileName` is the name captured when the button was pressed. */
+export function summarizeBulk(
+  outcomes: readonly BulkOutcome[],
+  target: Target,
+  profileName: string,
+  expanded: boolean,
+): BulkSummary {
+  const names = identities(outcomes);
+  const total = outcomes.length;
+  const good = outcomes.map((o, i) => ({ o, name: names[i] })).filter(({ o }) => o.status !== "failed");
+  const bad = outcomes.map((o, i) => ({ o, name: names[i] })).filter(({ o }) => o.status === "failed");
+  const unchanged = outcomes.filter((o) => o.status === "unchanged").length;
+  const s = good.length;
+  const f = bad.length;
+
+  let headline: string;
+  if (target.kind === "assign") {
+    headline =
+      f === 0
+        ? `Assigned ${s} ${plural(s)} to ${profileName}.`
+        : s === 0
+          ? `Could not assign any of the ${total} workspaces to ${profileName}.`
+          : `Assigned ${s} of ${total} workspaces to ${profileName}. ${f} failed.`;
+  } else if (target.kind === "clear") {
+    headline =
+      f === 0
+        ? `Cleared the profile of ${s} ${plural(s)}.`
+        : s === 0
+          ? `Could not clear the profile of any of the ${total} workspaces.`
+          : `Cleared ${s} of ${total} workspaces. ${f} failed.`;
+  } else {
+    headline =
+      f === 0
+        ? `Restored ${s} ${plural(s)}.`
+        : s === 0
+          ? `Could not restore any of the ${total} workspaces.`
+          : `Restored ${s} of ${total} workspaces. ${f} failed.`;
+  }
+  const already =
+    unchanged === 0
+      ? null
+      : target.kind === "clear"
+        ? `${unchanged} already had no profile.`
+        : `${unchanged} already had this profile.`;
+  const succeededLines = good.slice(0, SUCCEEDED_LIMIT).map(({ name }) => name);
+  if (good.length > SUCCEEDED_LIMIT) succeededLines.push(`and ${good.length - SUCCEEDED_LIMIT} more`);
+  const shown = expanded ? bad : bad.slice(0, FAILED_LIMIT);
+  const failedLines = shown.map(({ o, name }) => {
+    const reason = o.reason ?? "unknown error";
+    return `${reason.startsWith("now has ") ? "! " : ""}${name} - ${reason}`;
+  });
+  return {
+    headline,
+    already,
+    succeeded: succeededLines,
+    failed: failedLines,
+    failedTotal: f,
+    footer: f > 0 && target.kind !== "restore" ? RETRY_FOOTER : null,
+  };
+}
+
+/** The Undo run for a finished run: every workspace it changed, put back to the labels it had. */
+export function undoPlan(outcomes: readonly BulkOutcome[]): { items: Item[]; target: Target } {
+  const changed = outcomes.filter((o) => o.status === "assigned" && o.after !== null);
+  const entries: Record<string, { labels: string[]; expected: string[] }> = {};
+  for (const o of changed) entries[o.key] = { labels: o.before, expected: o.after ?? [] };
+  return { items: changed.map((o) => o.item), target: { kind: "restore", entries } };
+}
+
+/** How the workspace's profile reads in select mode. `known` maps profile id to display name. */
+export function currentProfileText(labels: readonly string[], known: ReadonlyMap<string, string>): string {
+  const names = profileLabelsOf(labels)
+    .map((label) => label.slice(PROFILE_LABEL_PREFIX.length))
+    .filter((id) => known.has(id));
+  if (names.length === 0) return "No profile";
+  const first = known.get(names[0]) ?? names[0];
+  return names.length > 1 ? `${first} (${names.length} labels)` : first;
+}
