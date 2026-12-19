@@ -292,3 +292,20 @@ Reviewer findings and decisions. All 12 were checked against the code (`client/a
 - Profile deletions are seen through a per-device, in-memory list the Profiles screen publishes. Only a mounted screen can read the settings, so once the screen is gone the remaining workspaces of an assignment fail with `could not check the profile list; open Profiles and try again` and are not written (accepted limit: a run cannot finish unattended).
 - `assignProfileQueued` stops without writing when the live read fails or the workspace is gone.
 - Failed workspaces to retry are stored with the result record, so any instance of the screen selects them.
+
+## Review round 3 decisions
+
+All 11 findings were checked against the code and were real; none was rejected. Each fix with a pure-logic test was confirmed to fail when the fix is reverted in a scratch copy.
+
+- Remove queried labels on all hosts: **Fixed.** `carriersOf` and `labelsOnHost` count only the screen's host (the id reservation and the cleanup). Test: "profile ids and carriers come from the screen's host only".
+- Undo reversed another device's deletion: **Fixed.** A final set that lacks a label the run did not try to remove is `noUndo`, like a foreign addition. Test: the rollback test now asserts the undo plan is empty.
+- Undo attached a workspace to a profile created again under an orphaned id: **Fixed.** The registry records when an id appears as well as when it disappears (`profileChangedSince`); a restoring add of an id that changed since the run fails with `profile was removed or created again`.
+- Remove and assignment not coordinated: **Fixed.** `beginRemoval` makes `profileStatus` answer "removed" from the press of Remove until the cleanup ends, so no new carrier can appear; the carrier list is read after the save from the latest render, and each label is removed by `removeLabelQueued` under the workspace lock after a live read. Accepted limit: a single-workspace write already past its status check when Remove is pressed, on a workspace that did not yet show the label, can still leave an orphan label (harmless, hidden, and Add skips ids still in use).
+- Closing a screen resurrected a deleted profile: **Fixed.** The newest published list answers while any screen is mounted, so closing the screen that saw a deletion cannot fall back to an older screen's list. The per-owner lists are gone, only the set of mounted owners remains.
+- Undo bypassed the mounted-screen requirement: **Fixed.** A restoring add needs a readable profile list (`unknown` fails with the unknown-list message); labels of profiles already gone before the run are still restored as they were.
+- Pruning and confirmation derived only at render: **Fixed.** The selection and the Clear confirmation are one `PickState`; every change of the selection closes the confirmation, and an effect prunes the stored selection (skipped while the list is empty, which is a list still loading, so a retry selection survives a remount). `confirmIsActive` and `selectionSignature` are deleted.
+- Discard confirmation unscoped: **Fixed.** It is tied to the undo record that was current when it opened (`discardIsActive`).
+- Label order lost: **Fixed.** Label groups are keyed by workspace, position and label (`labelGroupKeys`, `labelsByWorkspace`), so each workspace's order is kept.
+- Focus on profile removal: **Fixed.** An effect moves focus to the summary when a profile disappears from the list in select mode (not while running or confirming). The effect itself has no automated test (no render harness); `profileDisappeared` is tested.
+- 44pt targets and width: **Fixed in styles, manual check only.** Chips get `minWidth: 44`, the summary row wraps and the summary may shrink. No automated test exists for layout; added to the manual checklist (narrow phone, large text).
+- Wiring tests were pure helpers: **Partly accepted.** The result-to-selection sync, confirmation invalidation and pruning now live in pure functions (`adoptResult`, `pickKeys`, `prunePick`, `openClearConfirm`) with tests across successive changes. That the hook calls them still needs a render harness, which the project does not have.

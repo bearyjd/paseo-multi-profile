@@ -9,20 +9,26 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   type BulkOutcome,
-  type Confirm,
   type Item,
+  type PickState,
   type Target,
+  adoptResult,
   buildSections,
-  confirmIsActive,
   currentProfileText,
+  discardIsActive,
   doneAction,
+  emptyPick,
   focusAfterRun,
   headerVisible,
+  labelGroupKeys,
+  labelsByWorkspace,
   onHost,
+  openClearConfirm,
+  pickKeys,
   pressTarget,
+  profileDisappeared,
+  prunePick,
   retryKeysOf,
-  selectionAfterResult,
-  selectionSignature,
   profileDisplayNames,
   projectFullySelected,
   pruneSelection,
@@ -34,10 +40,11 @@ import {
 } from "./bulk-assign";
 import {
   type ResultRecord,
+  type UndoRecord,
   getHostState,
   lock,
   profileEpoch,
-  profileRemovedSince,
+  profileChangedSince,
   profileStatus,
   publishProfiles,
   setSession,
@@ -74,13 +81,17 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     orderBy: (a, b) => a.projectDisplayName.localeCompare(b.projectDisplayName) || a.name.localeCompare(b.name),
     groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
   });
-  const labelGroups = useWorkspaces({ where: onHost(hostId), groupBy: (workspace) => workspace.labels });
+  // One group per label and position, so each workspace's label order survives (the first known label is its profile).
+  const labelGroups = useWorkspaces({
+    where: onHost(hostId),
+    groupBy: (workspace) => labelGroupKeys(workspace.ref.key, workspace.labels),
+  });
 
   const [selectMode, setSelectMode] = useState(false);
-  const [selection, setSelection] = useState<{ hostId: string; keys: ReadonlySet<string> }>({ hostId, keys: new Set() });
-  // The Clear confirmation belongs to one host and one exact selection.
-  const [confirmClearFor, setConfirmClearFor] = useState<Confirm>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // The selection and the Clear confirmation opened for it; any change of the selection closes it.
+  const [pick, setPick] = useState<PickState>(() => emptyPick(hostId));
+  // The discard confirmation belongs to the undo record that was current when it opened.
+  const [discardFor, setDiscardFor] = useState<UndoRecord | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [mergedResult, setMergedResult] = useState<ResultRecord | null>(null);
   const summaryRef = useRef<Focusable | null>(null);
@@ -106,36 +117,36 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   for (const group of workspaceGroups) {
     for (const reference of group.items) titles.set(hostKey(reference.hostId, reference.key), group.title ?? reference.id);
   }
-  const labelsOf = new Map<string, string[]>();
-  for (const group of labelGroups) {
-    for (const reference of group.items) {
-      if (reference.hostId !== hostId) continue;
-      labelsOf.set(reference.key, [...(labelsOf.get(reference.key) ?? []), String(group.key)]);
-    }
-  }
+  const labelsOf = labelsByWorkspace(labelGroups, hostId);
   const sections = buildSections(
     hostId,
     projectGroups,
     (reference) => titles.get(hostKey(reference.hostId, reference.key)) ?? reference.id,
   );
   const allItems = sections.flatMap((section) => section.items);
-  const selected = pruneSelection(
-    selection.hostId === hostId ? selection.keys : new Set<string>(),
-    allItems.map((item) => item.key),
-  );
-  const select = (keys: ReadonlySet<string>) => setSelection({ hostId, keys });
+  const listedKeys = allItems.map((item) => item.key);
+  const own = pick.hostId === hostId ? pick : emptyPick(hostId);
+  // Shown pruned at once; the effect below prunes the stored selection for good.
+  const selected = pruneSelection(own.keys, listedKeys);
+  const select = (keys: ReadonlySet<string>) => setPick(pickKeys(hostId, keys));
+  const listedText = listedKeys.join("\u0000");
+  useEffect(() => {
+    // An empty list is a list still loading; a retry selection must survive until it arrives.
+    if (listedText !== "") setPick((current) => prunePick(current, hostId, listedText.split("\u0000")));
+  }, [listedText, hostId]);
 
   const hostState = useSyncExternalStore(subscribe, () => getHostState(hostId));
   const running = hostState.run !== null;
-  const confirmClear = confirmIsActive(confirmClearFor, hostId, selected);
+  const confirmClear = own.confirmClear && selected.size === own.keys.size;
+  const confirmDiscard = discardIsActive(discardFor, hostState.undo);
   // A new result (also one finished while this screen was closed) puts its failed workspaces back
   // in the selection, so the "still selected" text is true on any instance of the screen.
   if (hostState.result !== mergedResult) {
     setMergedResult(hostState.result);
-    if (hostState.result) {
-      // Exactly the failed workspaces, and none at all after a run that fully succeeded.
-      setSelection({ hostId, keys: selectionAfterResult(hostState.result) });
-      if (hostState.result.retryKeys.length > 0) setSelectMode(true);
+    const adopted = adoptResult(hostId, hostState.result);
+    if (adopted) {
+      setPick(adopted.pick);
+      if (adopted.selectMode) setSelectMode(true);
     }
   }
   const names = profileDisplayNames(list);
@@ -161,13 +172,19 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   useEffect(() => {
     if (confirmDiscard) keepRef.current?.focus?.();
   }, [confirmDiscard]);
+  // The chip that had focus is gone when another device removes its profile; the summary is always there.
+  const previousIds = useRef(profileIds);
+  useEffect(() => {
+    if (profileDisappeared(previousIds.current, profileIds) && selectMode && !running && !confirmClear) summaryRef.current?.focus?.();
+    previousIds.current = profileIds;
+  }, [idsText]);
 
   async function execute(target: Target, items: readonly Item[], profileName: string) {
     if (items.length === 0 || getHostState(hostId).run) return;
     if (profileIds) publishProfiles(hostId, profileIds, owner);
     // Move focus off the pressed chip before it is disabled by the run starting.
     summaryRef.current?.focus?.();
-    setConfirmClearFor(null);
+    setPick((current) => openClearConfirm(current, hostId, false));
     setExpanded(false);
     const epoch = profileEpoch();
     const total = items.length;
@@ -185,7 +202,7 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
           await paseo.workspaces.ref(item.ref as WorkspaceRef).setLabel(label, { assigned });
         },
         profileStatus: (id) => profileStatus(hostId, id),
-        profileRemovedSince: (id, since) => profileRemovedSince(hostId, id, since),
+        profileChangedSince: (id, since) => profileChangedSince(hostId, id, since),
         lock: (key, fn) => lock(hostId, key, fn),
       },
       nameOf: (id) => known.get(id) ?? id,
@@ -213,8 +230,7 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   function leave() {
     setSelectMode(false);
     select(new Set());
-    setConfirmClearFor(null);
-    setConfirmDiscard(false);
+    setDiscardFor(null);
     setSession(hostId, { result: null, undo: null });
   }
 
@@ -239,18 +255,17 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     keepRef,
     twoLabelCount: selectedItems.filter((item) => profileLabelsOf(labelsOf.get(item.key) ?? []).length > 1).length,
     setExpanded,
-    setConfirmClear: (open: boolean) =>
-      setConfirmClearFor(open ? { hostId, signature: selectionSignature(selected) } : null),
+    setConfirmClear: (open: boolean) => setPick({ hostId, keys: selected, confirmClear: open }),
     enter: () => setSelectMode(true),
     done() {
       const action = doneAction({ running, hasUndo }, false);
-      if (action === "confirm") setConfirmDiscard(true);
+      if (action === "confirm") setDiscardFor(hostState.undo);
       else if (action === "leave") leave();
     },
     discardAndLeave() {
-      if (doneAction({ running, hasUndo }, true) === "leave") leave();
+      if (doneAction({ running, hasUndo }, confirmDiscard) === "leave") leave();
     },
-    keepUndo: () => setConfirmDiscard(false),
+    keepUndo: () => setDiscardFor(null),
     toggleItem(key: string) {
       if (!running) select(toggleKey(selected, key));
     },
@@ -309,6 +324,8 @@ function Chip({
       style={{
         minHeight: MIN_TARGET,
         justifyContent: "center",
+        minWidth: MIN_TARGET,
+        alignItems: "center",
         paddingHorizontal: 14,
         borderRadius: 14,
         maxWidth: 160,
@@ -523,8 +540,8 @@ export function SelectBar({
         paddingTop: 4,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <View ref={c.summaryRef as never} accessible focusable accessibilityLabel={spoken} accessibilityLiveRegion="polite">
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+        <View style={{ flexShrink: 1 }} ref={c.summaryRef as never} accessible focusable accessibilityLabel={spoken} accessibilityLiveRegion="polite">
           <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{summary}</Text>
         </View>
         {n > 0 && !run ? <TextButton theme={theme} text="Clear selection" onPress={c.clearSelection} /> : null}

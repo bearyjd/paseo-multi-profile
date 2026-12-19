@@ -25,7 +25,7 @@ export type Target =
   | {
       kind: "restore";
       entries: Readonly<Record<string, { labels: readonly string[]; expected: readonly string[] }>>;
-      /** Profile removal count when the run being undone started; a profile removed after that is not restored. */
+      /** Profile change count when the run being undone started; a profile removed or created after that is not restored. */
       since?: number;
     };
 
@@ -50,8 +50,8 @@ export type Io = {
   write(item: Item, label: string, assigned: boolean): Promise<void>;
   /** The latest profile list, not one captured when the button was pressed. "unknown" when it cannot be read now. */
   profileStatus(id: string): "present" | "removed" | "unknown";
-  /** True when the profile was removed after the marker `since` (see `profileEpoch`), even if one with that id exists again. */
-  profileRemovedSince?(id: string, since: number): boolean;
+  /** True when the profile appeared or disappeared after the marker `since` (see `profileEpoch`): the id may now be another profile. */
+  profileChangedSince?(id: string, since: number): boolean;
   lock<T>(key: string, fn: () => Promise<T>): Promise<T>;
 };
 
@@ -228,12 +228,15 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     return failed(item, before, before, "changed since; left as is");
   }
   const plan = planFor(target, live, desired);
-  if (target.kind === "restore" && target.since !== undefined && io.profileRemovedSince) {
-    // A restoring add must not point at a profile that was removed (and maybe created again under
-    // the same id) since the run. A profile that was already gone before the run is restored as it was.
+  if (target.kind === "restore") {
+    // A restoring add must not point at a profile that was removed or created (maybe under a reused
+    // id) since the run, and needs a readable profile list like any other write. A label whose
+    // profile was already gone before the run is restored as it was.
     for (const label of plan.add) {
-      if (io.profileRemovedSince(label.slice(PROFILE_LABEL_PREFIX.length), target.since)) {
-        return failed(item, before, before, "profile was removed");
+      const id = label.slice(PROFILE_LABEL_PREFIX.length);
+      if (io.profileStatus(id) === "unknown") return failed(item, before, before, PROFILES_UNKNOWN);
+      if (target.since !== undefined && io.profileChangedSince?.(id, target.since)) {
+        return failed(item, before, before, "profile was removed or created again");
       }
     }
   }
@@ -317,8 +320,10 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   if (sameSet(finalLabels, before)) {
     return failed(item, before, finalLabels, addedTarget ? "change undone" : `no change: ${reasonText}`);
   }
+  // Anything here that this run did not add or take away was done by another device.
   const foreign = finalLabels.filter((label) => !before.includes(label) && !desired.includes(label));
-  if (foreign.length > 0) {
+  const lostElsewhere = before.filter((label) => !finalLabels.includes(label) && !attemptedRemoves.has(label));
+  if (foreign.length > 0 || lostElsewhere.length > 0) {
     return failed(item, before, finalLabels, "another device changed this workspace; press again", true);
   }
   return failed(item, before, finalLabels, `now has ${names(finalLabels)}; press again to fix`);
@@ -457,19 +462,74 @@ export function currentProfileText(labels: readonly string[], known: ReadonlyMap
 
 // ---- screen decisions kept pure so they can be tested without rendering ----
 
-/** After a run the selection is exactly the failed workspaces: none at all when every one succeeded. */
-export function selectionAfterResult(result: { retryKeys: readonly string[] } | null): Set<string> {
-  return new Set(result ? result.retryKeys : []);
+/**
+ * The picker's selection for one host, with the Clear confirmation that was opened for it. Every
+ * change of the selection closes the confirmation, so it can never apply to a selection it was
+ * not opened for (also not when the same workspace is deselected and selected again).
+ */
+export type PickState = { hostId: string; keys: ReadonlySet<string>; confirmClear: boolean };
+
+export const emptyPick = (hostId: string): PickState => ({ hostId, keys: new Set(), confirmClear: false });
+
+/** A pick from another host counts as empty. */
+const forHost = (pick: PickState, hostId: string): PickState => (pick.hostId === hostId ? pick : emptyPick(hostId));
+
+export const pickKeys = (hostId: string, keys: ReadonlySet<string>): PickState => ({ hostId, keys, confirmClear: false });
+
+export const openClearConfirm = (pick: PickState, hostId: string, open: boolean): PickState => ({
+  ...forHost(pick, hostId),
+  confirmClear: open,
+});
+
+/** Drops keys that are no longer listed, for good: a workspace that disappears and returns is not selected again. */
+export function prunePick(pick: PickState, hostId: string, listed: Iterable<string>): PickState {
+  const own = forHost(pick, hostId);
+  const keys = pruneSelection(own.keys, listed);
+  return keys.size === own.keys.size ? own : pickKeys(hostId, keys);
 }
 
-/** Identifies a selection, so a confirmation made for one selection never applies to another. */
-export const selectionSignature = (keys: Iterable<string>): string => [...keys].sort().join("\u0000");
-
-export type Confirm = { hostId: string; signature: string } | null;
-
-export function confirmIsActive(confirm: Confirm, hostId: string, keys: Iterable<string>): boolean {
-  return confirm !== null && confirm.hostId === hostId && confirm.signature === selectionSignature(keys);
+/** After a run the selection is exactly the failed workspaces (none when every one succeeded); select mode opens for a retry. */
+export function adoptResult(hostId: string, result: { retryKeys: readonly string[] } | null): { pick: PickState; selectMode: boolean } | null {
+  if (!result) return null;
+  return { pick: pickKeys(hostId, new Set(result.retryKeys)), selectMode: result.retryKeys.length > 0 };
 }
+
+/** The discard confirmation belongs to the undo record that was current when it opened. */
+export const discardIsActive = (confirmedFor: object | null, undo: object | null): boolean =>
+  confirmedFor !== null && confirmedFor === undo;
+
+/** True when a profile that was in `previous` is gone from `next` (ids joined as the screen keeps them). */
+export function profileDisappeared(previous: readonly string[] | null, next: readonly string[] | null): boolean {
+  if (!previous || !next) return false;
+  return previous.some((id) => !next.includes(id));
+}
+
+/** Workspace key to its labels in workspace order, from groups keyed `<key>\u0000<index>\u0000<label>` (see `labelGroupKeys`). */
+export function labelsByWorkspace(groups: readonly { key: string; items: readonly { hostId: string; key: string }[] }[], hostId: string): Map<string, string[]> {
+  const indexed = new Map<string, { index: number; label: string }[]>();
+  for (const group of groups) {
+    const [, index, label] = group.key.split("\u0000");
+    for (const reference of group.items) {
+      if (reference.hostId !== hostId) continue;
+      indexed.set(reference.key, [...(indexed.get(reference.key) ?? []), { index: Number(index), label }]);
+    }
+  }
+  return new Map([...indexed].map(([key, list]) => [key, list.sort((a, b) => a.index - b.index).map((entry) => entry.label)]));
+}
+
+type LabelGroup<R extends { hostId: string }> = { key: string; items: readonly R[] };
+
+/** The workspaces of one host that carry `label`: profile ids are per host, so other hosts' workspaces never count. */
+export const carriersOf = <R extends { hostId: string }>(groups: readonly LabelGroup<R>[], hostId: string, label: string): R[] =>
+  groups.filter((group) => group.key === label).flatMap((group) => group.items.filter((reference) => reference.hostId === hostId));
+
+/** The labels that at least one workspace of the host carries. */
+export const labelsOnHost = <R extends { hostId: string }>(groups: readonly LabelGroup<R>[], hostId: string): string[] =>
+  groups.filter((group) => group.items.some((reference) => reference.hostId === hostId)).map((group) => group.key);
+
+/** `groupBy` keys that keep each workspace's label order: one group per label, named by workspace, position and label. */
+export const labelGroupKeys = (key: string, labels: readonly string[]): string[] =>
+  labels.map((label, index) => `${key}\u0000${index}\u0000${label}`);
 
 /** Where focus goes when a run starts and when it ends. */
 export function focusAfterRun(state: { selectedCount: number; profileCount: number }): "first-profile" | "clear-profile" | "summary" {

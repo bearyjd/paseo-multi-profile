@@ -1,16 +1,24 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { assignProfile, assignProfileQueued } from "../client/assign";
+import { assignProfile, assignProfileQueued, removeLabelQueued } from "../client/assign";
 import {
   type BulkOutcome,
   buildSections,
-  confirmIsActive,
+  adoptResult,
+  carriersOf,
+  discardIsActive,
+  emptyPick,
   focusAfterRun,
   headerVisible,
   onHost,
   pressTarget,
   retryKeysOf,
-  selectionAfterResult,
-  selectionSignature,
+  labelGroupKeys,
+  labelsByWorkspace,
+  labelsOnHost,
+  openClearConfirm,
+  pickKeys,
+  profileDisappeared,
+  prunePick,
   type Item,
   type Target,
   clearProject,
@@ -24,14 +32,16 @@ import {
   toggleKey,
   toggleProject,
   doneAction,
+  PROFILES_UNKNOWN,
   undoPlan,
 } from "../client/bulk-assign";
 import {
+  beginRemoval,
   getHostState,
   isProfileBusy,
   lock,
   profileEpoch,
-  profileRemovedSince,
+  profileChangedSince,
   profileStatus,
   publishProfiles,
   resetAssignState,
@@ -838,7 +848,7 @@ describe("undo of failed workspaces and Done", () => {
     const retryKeys = retryKeysOf(outcomes);
     setSession("h1", { result: { target: assignTo("work"), profileName: "Work", outcomes, retryKeys }, undo: null });
     expect(getHostState("h1").result?.retryKeys).toEqual(["a"]);
-    expect([...selectionAfterResult(getHostState("h1").result)]).toEqual(["a"]);
+    expect([...adoptResult("h1", getHostState("h1").result)!.pick.keys]).toEqual(["a"]);
   });
 });
 
@@ -877,6 +887,8 @@ describe("review round: undo, rollback and registry", () => {
     expect(outcomes[0].status).toBe("failed");
     expect(host.labels.get("a")).toEqual([]);
     expect(host.calls.filter((c) => c.label === L("home"))).toHaveLength(0);
+    // This run changed nothing: Undo must not put back what the other device deleted.
+    expect(undoPlan(outcomes).items).toHaveLength(0);
   });
 
   it("Undo refuses to restore a profile that was removed and created again under the same id", async () => {
@@ -885,7 +897,7 @@ describe("review round: undo, rollback and registry", () => {
     publishProfiles("h1", ["home", "work"]);
     const epoch = profileEpoch();
     const io = host.io();
-    io.profileRemovedSince = (id, since) => profileRemovedSince("h1", id, since);
+    io.profileChangedSince = (id, since) => profileChangedSince("h1", id, since);
     const first = (await runBulkAssign({ hostId: "h1", items: [a], target: assignTo("work"), io, retryDelayMs: 0, guard: false }))!;
     publishProfiles("h1", ["work"]);
     publishProfiles("h1", ["home", "work"]);
@@ -900,7 +912,7 @@ describe("review round: undo, rollback and registry", () => {
       guard: false,
     }))!;
     expect(undone[0].status).toBe("failed");
-    expect(undone[0].reason).toBe("profile was removed");
+    expect(undone[0].reason).toBe("profile was removed or created again");
     expect(host.calls.length).toBe(callsBefore);
     expect(host.labels.get("a")).toEqual([L("work")]);
   });
@@ -911,7 +923,7 @@ describe("review round: undo, rollback and registry", () => {
     publishProfiles("h1", ["home", "work"]);
     const epoch = profileEpoch();
     const io = host.io();
-    io.profileRemovedSince = (id, since) => profileRemovedSince("h1", id, since);
+    io.profileChangedSince = (id, since) => profileChangedSince("h1", id, since);
     const first = (await runBulkAssign({ hostId: "h1", items: [a], target: assignTo("work"), io, retryDelayMs: 0, guard: false }))!;
     const plan = undoPlan(first);
     const undone = (await runBulkAssign({
@@ -962,21 +974,77 @@ describe("review round: screen decisions", () => {
     const host = new FakeHost();
     const items = ["a", "b", "c"].map((k) => host.add(k, []));
     const ok = await run(host, items, assignTo("work"));
-    expect(selectionAfterResult({ retryKeys: retryKeysOf(ok) }).size).toBe(0);
+    expect(adoptResult("h1", { retryKeys: retryKeysOf(ok) })!.pick.keys.size).toBe(0);
     host.faults = [{ at: host.calls.length + 1, mode: "reject-before" }];
     const partial = await run(host, items.map((i) => ({ ...i, key: `${i.key}2` })).map((i) => (host.labels.set(i.key, []), i)), assignTo("work"), { concurrency: 1 });
-    expect([...selectionAfterResult({ retryKeys: retryKeysOf(partial) })]).toEqual(["b2"]);
-    expect(selectionAfterResult(null).size).toBe(0);
+    expect([...adoptResult("h1", { retryKeys: retryKeysOf(partial) })!.pick.keys]).toEqual(["b2"]);
+    expect(adoptResult("h1", null)).toBeNull();
   });
 
-  it("a Clear confirmation applies only to the selection it was opened for, and only on its host", () => {
-    const confirm = { hostId: "h1", signature: selectionSignature(["a"]) };
-    expect(confirmIsActive(confirm, "h1", ["a"])).toBe(true);
-    expect(confirmIsActive(confirm, "h1", ["a", "b"])).toBe(false);
-    expect(confirmIsActive(confirm, "h1", [])).toBe(false);
-    expect(confirmIsActive(confirm, "h2", ["a"])).toBe(false);
-    expect(confirmIsActive(null, "h1", ["a"])).toBe(false);
-    expect(selectionSignature(["b", "a"])).toBe(selectionSignature(["a", "b"]));
+  it("a Clear confirmation closes on every change of the selection, also deselect then select again", () => {
+    let pick = openClearConfirm(pickKeys("h1", new Set(["a"])), "h1", true);
+    expect(pick.confirmClear).toBe(true);
+    pick = pickKeys("h1", new Set());
+    pick = pickKeys("h1", new Set(["a"]));
+    expect(pick.confirmClear).toBe(false);
+    pick = openClearConfirm(pick, "h1", true);
+    expect(prunePick(pick, "h2", ["a"]).confirmClear).toBe(false);
+    expect(prunePick(pick, "h2", ["a"]).hostId).toBe("h2");
+  });
+
+  it("a failed retry selection is adopted from the result and opens select mode", () => {
+    const adopted = adoptResult("h1", { retryKeys: ["b"] })!;
+    expect([...adopted.pick.keys]).toEqual(["b"]);
+    expect(adopted.pick.hostId).toBe("h1");
+    expect(adopted.selectMode).toBe(true);
+    expect(adoptResult("h1", { retryKeys: [] })!.selectMode).toBe(false);
+  });
+
+  it("pruning is permanent: a workspace that disappears and returns is not selected again", () => {
+    const pick = openClearConfirm(pickKeys("h1", new Set(["a", "b"])), "h1", true);
+    const pruned = prunePick(pick, "h1", ["b"]);
+    expect([...pruned.keys]).toEqual(["b"]);
+    expect(pruned.confirmClear).toBe(false);
+    expect([...prunePick(pruned, "h1", ["a", "b"]).keys]).toEqual(["b"]);
+    expect(prunePick(pick, "h1", ["a", "b"])).toBe(pick);
+    expect(emptyPick("h1").keys.size).toBe(0);
+  });
+
+  it("the discard confirmation applies only to the undo record it was opened for", () => {
+    const first = { label: "first" };
+    const second = { label: "second" };
+    expect(discardIsActive(first, first)).toBe(true);
+    expect(discardIsActive(first, second)).toBe(false);
+    expect(discardIsActive(first, null)).toBe(false);
+    expect(discardIsActive(null, first)).toBe(false);
+  });
+
+  it("labels keep their workspace order, whatever order the groups appear in", () => {
+    const ref = (key: string) => ({ hostId: "h1", key });
+    const groups = [
+      ...labelGroupKeys("a", [L("home")]).map((key) => ({ key, items: [ref("a")] })),
+      ...labelGroupKeys("b", [L("work"), L("home")]).map((key) => ({ key, items: [ref("b")] })).reverse(),
+    ];
+    const byWorkspace = labelsByWorkspace(groups, "h1");
+    expect(byWorkspace.get("b")).toEqual([L("work"), L("home")]);
+    expect(currentProfileText(byWorkspace.get("b")!, new Map([["work", "Work"], ["home", "Home"]]))).toBe("Work (2 labels)");
+    expect(labelsByWorkspace([{ key: groups[0].key, items: [{ hostId: "h2", key: "a" }] }], "h1").size).toBe(0);
+  });
+
+  it("a profile that disappears from the list is noticed so focus can move", () => {
+    expect(profileDisappeared(["work", "home"], ["home"])).toBe(true);
+    expect(profileDisappeared(["home"], ["home", "work"])).toBe(false);
+    expect(profileDisappeared(null, ["home"])).toBe(false);
+  });
+
+  it("profile ids and carriers come from the screen's host only", () => {
+    const groups = [
+      { key: L("work"), items: [{ hostId: "h1", key: "a" }, { hostId: "h2", key: "b" }] },
+      { key: L("travel"), items: [{ hostId: "h2", key: "c" }] },
+    ];
+    expect(carriersOf(groups, "h1", L("work")).map((r) => r.key)).toEqual(["a"]);
+    expect(carriersOf(groups, "h1", L("travel"))).toEqual([]);
+    expect(labelsOnHost(groups, "h1")).toEqual([L("work")]);
   });
 
   it("focus goes to the summary when nothing is selected, else a chip that exists", () => {
@@ -1012,5 +1080,93 @@ describe("review round: screen decisions", () => {
       (reference) => `title of ${reference.id}`,
     );
     expect(sections.map((s) => [s.key, s.items.map((i) => i.title)])).toEqual([["p", ["title of w1"]]]);
+  });
+});
+
+describe("review round 3: registry, undo and removal", () => {
+  const restoreRun = (host: FakeHost, items: Item[], target: Target, io = host.io()) =>
+    runBulkAssign({ hostId: "h1", items, target, io, retryDelayMs: 0, guard: false });
+
+  it("closing the screen that saw a deletion does not bring the profile back from an older screen's list", () => {
+    const older = {};
+    const newer = {};
+    publishProfiles("h1", ["home", "work"], older);
+    publishProfiles("h1", ["home"], newer);
+    expect(profileStatus("h1", "work")).toBe("removed");
+    withdrawProfiles("h1", newer);
+    expect(profileStatus("h1", "work")).toBe("removed");
+    withdrawProfiles("h1", older);
+    expect(profileStatus("h1", "work")).toBe("unknown");
+  });
+
+  it("assignments stop while a removal is in progress and resume if it is abandoned", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", []);
+    publishProfiles("h1", ["home", "work"]);
+    const io = host.io();
+    io.profileStatus = (id) => profileStatus("h1", id);
+    const end = beginRemoval("h1", "work");
+    expect(profileStatus("h1", "work")).toBe("removed");
+    const blocked = (await restoreRun(host, [a], assignTo("work"), io))!;
+    expect(blocked[0].reason).toBe("profile was removed");
+    expect(host.calls).toHaveLength(0);
+    await expect(assignProfileQueued("h1", "a", { setLabel: async () => undefined }, [], "work")).rejects.toThrow(/removed/);
+    end();
+    expect(profileStatus("h1", "work")).toBe("present");
+    expect((await restoreRun(host, [a], assignTo("work"), io))![0].status).toBe("assigned");
+  });
+
+  it("removal cleanup waits for the workspace's turn and reads the labels again", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("work")]);
+    host.add("b", [L("work"), L("home")]);
+    const handle = (key: string, item: Item) => ({
+      setLabel: (label: string, o: { assigned: boolean }) => host.io().write(item, label, o.assigned),
+      refresh: async () => ({ labels: [...(host.labels.get(key) ?? [])] }),
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const blocker = lock("h1", "a", async () => {
+      await gate;
+      host.labels.set("a", []);
+    });
+    const cleanup = removeLabelQueued("h1", "a", handle("a", a), L("work"));
+    await tick(5);
+    expect(host.calls).toHaveLength(0);
+    release();
+    await blocker;
+    await cleanup;
+    expect(host.calls).toHaveLength(0);
+    await removeLabelQueued("h1", "b", handle("b", item("b")), L("work"));
+    expect(host.labels.get("b")).toEqual([L("home")]);
+  });
+
+  it("Undo does not attach a workspace to a profile created again under an orphaned id", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("work")]);
+    publishProfiles("h1", ["home"]);
+    const epoch = profileEpoch();
+    const io = host.io();
+    io.profileChangedSince = (id, since) => profileChangedSince("h1", id, since);
+    const first = (await restoreRun(host, [a], clear, io))!;
+    expect(first[0].status).toBe("assigned");
+    publishProfiles("h1", ["home", "work"]);
+    const plan = undoPlan(first);
+    const undone = (await restoreRun(host, plan.items, plan.target.kind === "restore" ? { ...plan.target, since: epoch } : plan.target, io))!;
+    expect(undone[0].status).toBe("failed");
+    expect(host.labels.get("a")).toEqual([]);
+  });
+
+  it("Undo stops writing when the profile list cannot be read any more", async () => {
+    const host = new FakeHost();
+    const items = ["a", "b"].map((k) => host.add(k, [L("home")]));
+    const first = await run(host, items, assignTo("work"));
+    const plan = undoPlan(first);
+    const io = host.io();
+    io.profileStatus = () => "unknown";
+    const callsBefore = host.calls.length;
+    const undone = (await restoreRun(host, plan.items, plan.target, io))!;
+    expect(undone.every((o) => o.status === "failed" && o.reason === PROFILES_UNKNOWN)).toBe(true);
+    expect(host.calls.length).toBe(callsBefore);
   });
 });

@@ -7,9 +7,9 @@ import {
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { assignProfileQueued } from "./assign";
-import { getHostState, isProfileBusy, subscribe } from "./assign-lock";
-import { onHost } from "./bulk-assign";
+import { assignProfileQueued, removeLabelQueued } from "./assign";
+import { beginRemoval, getHostState, isProfileBusy, subscribe } from "./assign-lock";
+import { carriersOf, labelsOnHost, onHost } from "./bulk-assign";
 import { ResultCard, SelectBar, SelectHeader, SelectRows, useBulkAssign } from "./bulk-assign-ui";
 import { removalMessage } from "./project-sections";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -168,8 +168,12 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   const focusProps = { onFocus: () => setTyping(true), onBlur: () => setTyping(false) };
   const bulk = useBulkAssign(state.status === "ready" ? state.values.profiles : null, host.id);
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
-  // One group per label in use; used to avoid reusing the id of a removed profile.
+  // One group per label in use; used to avoid reusing the id of a removed profile. Profile ids
+  // are per host, so only this host's workspaces count (carriersOf, labelsOnHost).
   const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
+  // Remove reads the groups again after its save, so it sees workspaces labelled meanwhile.
+  const labelGroupsRef = useRef(labelGroups);
+  labelGroupsRef.current = labelGroups;
   // Only this host's workspaces: profiles and their labels are per host.
   const projects = useWorkspaces({
     where: (workspace) => onHost(host.id)(workspace) && !workspace.background,
@@ -253,7 +257,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
     // Skip ids that workspaces still carry from a removed profile, so they are not re-adopted.
     const id = uniqueProfileId(trimmed, [
       ...profiles.map((profile) => profile.id),
-      ...profileIdsInUse([labelGroups.map((group) => String(group.key))]),
+      ...profileIdsInUse([labelsOnHost(labelGroups, host.id)]),
     ]);
     const ok = await save([
       ...profiles,
@@ -298,18 +302,27 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
     }
   }
 
-  /** Removes the profile, then clears its label from the workspaces that still carry it. */
+  /**
+   * Removes the profile, then clears its label from the workspaces that still carry it. From the
+   * start, assignments to the profile are refused, so no new carrier appears while this runs; the
+   * clearing waits for each workspace's turn in the assignment queue.
+   */
   async function remove(id: string) {
-    if (!(await save(profiles.filter((profile) => profile.id !== id)))) return;
-    const carriers = labelGroups.find((group) => group.key === profileLabel(id))?.items ?? [];
-    const results = await Promise.allSettled(
-      carriers.map((reference) =>
-        paseo.workspaces.ref(reference).setLabel(profileLabel(id), { assigned: false }),
-      ),
-    );
-    const failed = results.filter((result) => result.status === "rejected").length;
-    setAddMessage(removalMessage(carriers.length, failed));
-    setRemovedTick((tick) => tick + 1);
+    const endRemoval = beginRemoval(host.id, id);
+    try {
+      if (!(await save(profiles.filter((profile) => profile.id !== id)))) return;
+      const carriers = carriersOf(labelGroupsRef.current, host.id, profileLabel(id));
+      const results = await Promise.allSettled(
+        carriers.map((reference) =>
+          removeLabelQueued(host.id, reference.key, paseo.workspaces.ref(reference), profileLabel(id)),
+        ),
+      );
+      const failed = results.filter((result) => result.status === "rejected").length;
+      setAddMessage(removalMessage(carriers.length, failed));
+      setRemovedTick((tick) => tick + 1);
+    } finally {
+      endRemoval();
+    }
   }
 
   function startEdit(profile: Profile) {

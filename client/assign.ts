@@ -51,3 +51,18 @@ export function assignProfileQueued(
     await assignProfile(handle, live, next);
   });
 }
+
+
+/**
+ * Removes one label from a workspace under the same lock as assignments, after reading the live
+ * labels, so cleanup after a profile removal cannot interleave with a write in progress.
+ */
+export function removeLabelQueued(hostId: string, key: string, handle: WorkspaceHandle, label: string): Promise<void> {
+  return lock(hostId, key, async () => {
+    if (handle.refresh) {
+      const fresh = await handle.refresh();
+      if (!fresh || !(fresh.labels ?? []).includes(label)) return;
+    }
+    await handle.setLabel(label, { assigned: false });
+  });
+}

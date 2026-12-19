@@ -27,58 +27,69 @@ export function lock<T>(hostId: string, key: string, fn: () => Promise<T>): Prom
 /** Who published a profile list: each mounted screen has its own token, so one closing cannot withdraw another's list. */
 export type Owner = object;
 const SHARED_OWNER: Owner = {};
-const published = new Map<string, Map<Owner, ReadonlySet<string>>>();
+const mounted = new Map<string, Set<Owner>>();
 const lastSeen = new Map<string, ReadonlySet<string>>();
-const removedAt = new Map<string, number>();
-let removals = 0;
+const changedAt = new Map<string, number>();
+const removing = new Set<string>();
+let changes = 0;
 
 /**
  * The profile ids the Profiles screen last saw for the host. Per device, in memory. Only a mounted
  * screen can read the profile settings, so each screen publishes them under its own token and
- * withdraws only its own. The newest list from a remaining screen answers. A run reads this at
- * each workspace's turn: a deletion seen on a screen stops the remaining writes, and once every
- * screen is gone the answer is "unknown" and the remaining workspaces are not written. A removal
- * is also remembered (an id that disappears between two published lists), so Undo can tell a
- * profile that was deleted and created again under the same id from the one it saw. A removal
- * and re-creation that happen entirely while no screen is mounted cannot be seen; that is an
- * accepted limit.
+ * withdraws only its own. The newest list published answers for as long as any screen remains, so
+ * a screen that saw a deletion and closed cannot be undone by an older screen's stale list; once
+ * every screen is gone the answer is "unknown" and the remaining workspaces are not written. An id
+ * that appears or disappears between two published lists is remembered, so Undo can tell a profile
+ * that was deleted or created again under the same id from the one it saw. A change that happens
+ * entirely while no screen is mounted cannot be seen; that is an accepted limit.
  */
 export function publishProfiles(hostId: string, ids: Iterable<string>, owner: Owner = SHARED_OWNER): void {
   const next = new Set(ids);
   const previous = lastSeen.get(hostId);
   if (previous) {
-    for (const id of previous) if (!next.has(id)) removedAt.set(`${hostId}\u0000${id}`, ++removals);
+    for (const id of previous) if (!next.has(id)) changedAt.set(`${hostId}\u0000${id}`, ++changes);
+    for (const id of next) if (!previous.has(id)) changedAt.set(`${hostId}\u0000${id}`, ++changes);
   }
   lastSeen.set(hostId, next);
-  const owners = published.get(hostId) ?? new Map<Owner, ReadonlySet<string>>();
-  owners.delete(owner);
-  owners.set(owner, next);
-  published.set(hostId, owners);
+  const owners = mounted.get(hostId) ?? new Set<Owner>();
+  owners.add(owner);
+  mounted.set(hostId, owners);
 }
 
 export function withdrawProfiles(hostId: string, owner: Owner = SHARED_OWNER): void {
-  const owners = published.get(hostId);
+  const owners = mounted.get(hostId);
   if (!owners) return;
   owners.delete(owner);
-  if (owners.size === 0) published.delete(hostId);
+  if (owners.size === 0) mounted.delete(hostId);
 }
 
-/** A marker for "now" in the order of profile removals; pass it back to `profileStatus` as `since`. */
+/** A marker for "now" in the order of profile changes; pass it back to `profileChangedSince` as `since`. */
 export function profileEpoch(): number {
-  return removals;
+  return changes;
+}
+
+/**
+ * Marks a profile as being removed, so assignments to it stop before the settings save finishes
+ * and cannot add a label the cleanup will not see. Call the returned function when the removal
+ * is over, whether it succeeded or not.
+ */
+export function beginRemoval(hostId: string, id: string): () => void {
+  const key = `${hostId}\u0000${id}`;
+  removing.add(key);
+  return () => void removing.delete(key);
 }
 
 export type ProfileStatus = "present" | "removed" | "unknown";
 
 export function profileStatus(hostId: string, id: string): ProfileStatus {
-  const owners = published.get(hostId);
-  if (!owners || owners.size === 0) return "unknown";
-  return [...owners.values()][owners.size - 1].has(id) ? "present" : "removed";
+  if (removing.has(`${hostId}\u0000${id}`)) return "removed";
+  if (!mounted.get(hostId)?.size) return "unknown";
+  return lastSeen.get(hostId)?.has(id) ? "present" : "removed";
 }
 
-/** True when a screen saw the profile disappear after `since`, even if a profile with that id exists again. */
-export function profileRemovedSince(hostId: string, id: string, since: number): boolean {
-  return (removedAt.get(`${hostId}\u0000${id}`) ?? 0) > since;
+/** True when a screen saw the profile appear or disappear after `since`, so an id may now mean another profile. */
+export function profileChangedSince(hostId: string, id: string, since: number): boolean {
+  return (changedAt.get(`${hostId}\u0000${id}`) ?? 0) > since;
 }
 
 export type ActiveRun = { target: Target; total: number; done: number };
@@ -151,9 +162,10 @@ export function isProfileBusy(hostId: string, profileId: string): boolean {
 export function resetAssignState(): void {
   chains.clear();
   states.clear();
-  published.clear();
+  mounted.clear();
   lastSeen.clear();
-  removedAt.clear();
-  removals = 0;
+  changedAt.clear();
+  removing.clear();
+  changes = 0;
   for (const listener of [...listeners]) listener();
 }
