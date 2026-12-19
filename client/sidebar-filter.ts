@@ -193,6 +193,11 @@ export function recentLimitNote(active: string, needle: string | null, state: Re
   return active === RECENT_WORKSPACES && needle !== null && state.status !== "ready";
 }
 
+/** Name used in a failure message: the workspace and its project, since labels repeat across projects. */
+export function failureLabel(workspaceLabel: string, projectName: string): string {
+  return `${workspaceLabel} in ${projectName}`;
+}
+
 /** Error line text that names the workspace and what was attempted. */
 export function describeOperationError(action: string, workspaceLabel: string, cause: unknown): string {
   const reason = cause instanceof Error ? cause.message : String(cause);

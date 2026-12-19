@@ -213,3 +213,11 @@ Considered and rejected: none; every finding was confirmed against the code or t
 4. Medium, the operation test used a single error string: accepted. The harness now uses the production map and the new test covers a failure on workspace A cleared by an operation on B. The "row came back" comment was dropped: no test renders rows, and the guard is view-level state.
 5. Medium, the rendering test checked fragments only: accepted in part. There is no renderer in this repo's tests, so a source test pins the `filteredSections` derivation from `keep`; `filterSections` behaviour is covered by the pure tests.
 6. Low, announcement not asserted: accepted; source test pins the iOS-only, 600 ms, cancelled `announceForAccessibility` call.
+
+### Code review of the branch (fourth pass)
+
+1. Medium, Recent retries were scheduled before the previous reload finished: accepted. The next attempt is now scheduled when `reload()` settles (`.then(again, again)`), so reloads never overlap or cancel each other; source test.
+2. Medium, an armed archive survived a chip switch because the keyed row was reused: accepted. Rows are keyed by chip and workspace, so switching Recent and Pinned remounts them and drops menu and confirmation; source test. This is simpler than widening the reset token.
+3. Medium, failures named workspaces only by label: accepted. The failure text uses `failureLabel(label, project)` ("main in Alto") and the dismiss button's label includes the message; tests for concurrent same-named failures and a source test.
+4. Low, source tests did not pin typing or temporary expansion: accepted. Source test pins `onChangeText={changeText}`, `value={text}` and the `isOpen` expression.
+5. Low, refused-operation test ran with an empty error map: accepted. New test keeps A's error while B is pending and a second request on B is refused.

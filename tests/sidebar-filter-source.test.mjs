@@ -70,7 +70,7 @@ describe("sidebar filter sources", () => {
   });
   it("keeps the error text separate from its dismiss button", () => {
     expect(view).toMatch(/role="alert"/);
-    expect(view).toMatch(/accessibilityLabel="Dismiss error"/);
+    expect(view).toContain("accessibilityLabel={`Dismiss error: ${message}`}");
     expect(view).not.toContain("(tap to dismiss)");
   });
   it("announces on the count and empty state, not the echoed text", () => {
@@ -110,10 +110,27 @@ describe("sidebar filter sources", () => {
       expect(before).toMatch(/onRun\(/);
     }
   });
-  it("retries a failed Recent settings read until the saved limit is known", () => {
+  it("retries a failed Recent settings read only after the previous reload settles", () => {
     expect(view).toMatch(
-      /if \(recentState\.status !== "error"\) return;\s*const timer = setTimeout\(\(\) => \{\s*void recentState\.reload\(\);\s*setRecentRetry\(\(count\) => count \+ 1\);\s*\}, 5000\);\s*return \(\) => clearTimeout\(timer\);\s*\}, \[recentState\.status, recentRetry\]\)/,
+      /if \(recentState\.status !== "error"\) return;\s*const timer = setTimeout\(\(\) => \{[^]*?recentState\.reload\(\)\.then\(again, again\);\s*\}, 5000\);\s*return \(\) => clearTimeout\(timer\);\s*\}, \[recentState\.status, recentRetry\]\)/,
     );
+    expect(view).toMatch(/const again = \(\) => setRecentRetry\(\(count\) => count \+ 1\);/);
+    expect(view).not.toMatch(/void recentState\.reload\(\)/);
+  });
+  it("wires typing to filtering and honors temporary expansion only while filtering", () => {
+    expect(view).toMatch(/<TextInput[^>]*onChangeText=\{changeText\}/);
+    expect(view).toMatch(/value=\{text\}/);
+    expect(view).toContain("const isOpen = (key: string) => !(filtering ? filterCollapsed : collapsed).has(key);");
+  });
+  it("remounts rows when the active chip changes, so an armed archive cannot carry over", () => {
+    expect(view).toMatch(/<WorkspaceRow\s+key=\{`\$\{active\}\/\$\{reference\.key\}`\}/);
+  });
+  it("names the project in failures and in the dismissal label", () => {
+    expect(view).toContain("failureLabel(label, workspace.projectDisplayName)");
+    expect(view).toContain('onRun("move", failureName');
+    expect(view).toContain('onRun("archive", failureName');
+    expect(view).toContain('"pin" : "unpin", failureName');
+    expect(view).toContain("accessibilityLabel={`Dismiss error: ${message}`}");
   });
   it("derives the rendered tree from the kept set", () => {
     expect(view).toMatch(/const filteredSections = useMemo\(\s*\(\) => \(keep \? filterSections\(sections, keep\) : sections\),\s*\[sections, keep\],\s*\)/);

@@ -26,6 +26,7 @@ import {
   matchWhere,
   reconcileTemporary,
   runGuarded,
+  failureLabel,
   shouldResetRows,
   workspaceMatches,
 } from "../client/sidebar-filter";
@@ -395,6 +396,45 @@ describe("guarded row operations", () => {
     expect([...state.errors.entries()]).toEqual([["alto/2", "Could not pin other: later"]]);
     await run("alto/1", "login-fix", "unpin", async () => {});
     expect(state.errors.size).toBe(0);
+  });
+
+  it("keeps another workspace's error when an operation is refused", async () => {
+    const { state, run } = harness();
+    const gate = deferred();
+    const b = run("alto/b", "b", "pin", () => gate.promise);
+    await run("alto/a", "a", "move", async () => {
+      throw new Error("denied");
+    });
+    // B is still running; its onStart already cleared nothing from A's later failure.
+    expect([...state.errors.keys()]).toEqual(["alto/a"]);
+    expect(await run("alto/b", "b", "pin", async () => {})).toBe(false);
+    expect([...state.errors.keys()]).toEqual(["alto/a"]);
+    gate.resolve();
+    await b;
+  });
+
+  it("tells same-named workspaces of different projects apart", async () => {
+    const { state, run } = harness();
+    await run("alto/1", failureLabel("main", "Alto"), "move", async () => {
+      throw new Error("x");
+    });
+    await run("beta/1", failureLabel("main", "Beta"), "move", async () => {
+      throw new Error("x");
+    });
+    expect([...state.errors.values()]).toEqual(["Could not move main in Beta: x"]);
+    const concurrent = harness();
+    const gates = [deferred(), deferred()];
+    const runs = [
+      concurrent.run("alto/1", failureLabel("main", "Alto"), "move", () => gates[0].promise),
+      concurrent.run("beta/1", failureLabel("main", "Beta"), "move", () => gates[1].promise),
+    ];
+    gates[0].reject(new Error("x"));
+    gates[1].reject(new Error("x"));
+    await Promise.all(runs);
+    expect([...concurrent.state.errors.values()]).toEqual([
+      "Could not move main in Alto: x",
+      "Could not move main in Beta: x",
+    ]);
   });
 
   it("describes a non-Error cause", () => {

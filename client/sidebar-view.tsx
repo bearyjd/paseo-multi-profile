@@ -48,6 +48,7 @@ import {
   shouldAnnounce,
   shouldResetRows,
   withOperationError,
+  failureLabel,
   withoutOperationError,
   type OperationErrors,
   type TemporaryCollapse,
@@ -156,6 +157,8 @@ function WorkspaceRow({
   const current = profileOfKnown(workspace.labels, new Set(profiles.map((profile) => profile.id)));
   const labels = workspace.labels;
   const label = workspace.title ?? workspace.name;
+  // Failures outlive the row, so they name the project as well: two projects can both have "main".
+  const failureName = failureLabel(label, workspace.projectDisplayName);
   // react-native-web forwards onContextMenu (right click); touch uses long press.
   const openMenu = (event?: { preventDefault?: () => void }) => {
     event?.preventDefault?.();
@@ -169,7 +172,7 @@ function WorkspaceRow({
 
   async function assign(next: string | null) {
     const started = epoch.current;
-    const ok = await onRun("move", label, () =>
+    const ok = await onRun("move", failureName, () =>
       assignProfile(paseo.workspaces.ref(reference), labels, next),
     );
     if (ok && started === epoch.current) {
@@ -185,14 +188,14 @@ function WorkspaceRow({
       return;
     }
     const started = epoch.current;
-    const ok = await onRun("archive", label, () => paseo.workspaces.ref(reference).archive());
+    const ok = await onRun("archive", failureName, () => paseo.workspaces.ref(reference).archive());
     if (!ok && started === epoch.current) setConfirmArchive(false);
   }
 
   async function togglePin() {
     if (!workspace) return;
     const pin = workspace.pinnedAt === null;
-    await onRun(pin ? "pin" : "unpin", label, () => paseo.workspaces.ref(reference).setPinned(pin));
+    await onRun(pin ? "pin" : "unpin", failureName, () => paseo.workspaces.ref(reference).setPinned(pin));
   }
 
   return (
@@ -531,8 +534,9 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     // A failed read is not retried by the host, so ask again until the saved limit is known.
     if (recentState.status !== "error") return;
     const timer = setTimeout(() => {
-      void recentState.reload();
-      setRecentRetry((count) => count + 1);
+      // The next attempt is scheduled only once this reload has settled, so reloads never overlap.
+      const again = () => setRecentRetry((count) => count + 1);
+      recentState.reload().then(again, again);
     }, 5000);
     return () => clearTimeout(timer);
   }, [recentState.status, recentRetry]);
@@ -869,7 +873,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Dismiss error"
+            accessibilityLabel={`Dismiss error: ${message}`}
             onPress={() => setOperationErrors((errors) => withoutOperationError(errors, errorKey))}
             style={{ alignItems: "center", justifyContent: "center", minWidth: 44, minHeight: 44 }}
           >
@@ -879,7 +883,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
       ))}
       {workspaceList?.map((reference) => (
         <WorkspaceRow
-          key={reference.key}
+          key={`${active}/${reference.key}`}
           reference={reference}
           profiles={profiles}
           props={props}
