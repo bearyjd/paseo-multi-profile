@@ -323,3 +323,16 @@ All 8 findings (and the Low test finding) were checked against the code and were
 - Focus recovery depended on render order: **Fixed.** The run's end and the result/undo records are published in one update (`settle` option, `end(patch)`), so no render sees the run over and the result missing, and the focus effect sees the final selection. Test counts the published states.
 - Pinned bar hidden after Cancel with a focused input: **Fixed.** Closing the editor (Cancel, Save, profile gone) clears the typing flag itself instead of relying on a blur. No automated test (no render harness).
 - Low, test did not run a failed restoring add: **Fixed.** The test now fails the restoring add of Home and asserts that Work is not removed afterwards.
+
+## Review round 5 decisions
+
+All 7 findings (and the Low test finding) were checked against the code and were real, except that the Clear half of one finding is an accepted limit. Fixes with pure-logic tests were confirmed to fail when the fix is reverted in a scratch copy.
+
+- Undo put labels back in another order (`[Home, Work]`, assign Work, Undo gave `[Work, Home]`): **Fixed.** A restore now compares label sequences, not sets, and plans from the first mismatch: labels past it are removed (first) and put back in order. The test that accepted the wrong order is tightened to the exact sequence.
+- Rollback bypassed the profile checks: **Fixed.** The rollback's restoring adds use the same check as Undo (profile being removed, changed since the press, list unreadable); when one fails nothing is written and the result is reported as it stands.
+- A failed restore made another device's label undoable: **Fixed.** A label counts as this run's only if the run tried to add it, not merely because it is in the wanted set.
+- Queued single assignment lacked the epoch check: **Fixed.** `assignProfileQueued` takes the profile epoch at the call (the press) and refuses a profile that was removed or created again while it waited.
+- Removal-only Undo bypassed the mounted-screen requirement: **Fixed.** A restore needs a readable profile list for every label it adds or removes. Clear is **an accepted limit**: it adds nothing and needs no profile list, the user confirmed it explicitly, and stopping halfway would leave workspaces partly cleared.
+- Pruning raced with a failure result: **Fixed.** `adoptResult` drops keys that are not listed (keeping the loading exception), so a vanished workspace is not selected when it returns. No render test; the pure function is tested.
+- Editor unmounted by another device's deletion left the typing flag set: **Fixed.** An effect closes the editor and clears the flag when the edited profile is gone. No render test (no harness).
+- Low, settlement retry not covered: **Fixed.** A test makes the first settle read fail and the second succeed; it fails if the retry is removed.

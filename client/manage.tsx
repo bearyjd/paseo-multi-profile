@@ -166,6 +166,14 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
     if (removedTick > 0) messageRef.current?.focus?.();
   }, [removedTick]);
   const focusProps = { onFocus: () => setTyping(true), onBlur: () => setTyping(false) };
+  // Another device removed the profile being edited: the editor is gone and its inputs never report a blur.
+  const editedGone = editing !== null && state.status === "ready" && !state.values.profiles.some((profile) => profile.id === editing);
+  useEffect(() => {
+    if (editedGone) {
+      setEditing(null);
+      setTyping(false);
+    }
+  }, [editedGone]);
   const bulk = useBulkAssign(state.status === "ready" ? state.values.profiles : null, host.id);
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
   // One group per label in use; used to avoid reusing the id of a removed profile. Profile ids

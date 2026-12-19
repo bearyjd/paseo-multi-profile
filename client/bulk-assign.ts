@@ -218,11 +218,12 @@ function planFor(target: Target, live: readonly string[], desired: readonly stri
     return { add: plan.add ? [plan.add] : [], remove: plan.remove };
   }
   if (target.kind === "clear") return { add: [], remove: assignmentPlan(live, null).remove };
-  const current = profileLabelsOf(live);
-  return {
-    add: desired.filter((label) => !current.includes(label)),
-    remove: current.filter((label) => !desired.includes(label)),
-  };
+  // Restore the exact sequence: the first profile label is the workspace's profile, so labels
+  // past the first mismatch are removed and put back in order.
+  const current = unique(profileLabelsOf(live));
+  let keep = 0;
+  while (keep < current.length && keep < desired.length && current[keep] === desired[keep]) keep++;
+  return { add: desired.slice(keep), remove: current.slice(keep) };
 }
 
 async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome> {
@@ -255,27 +256,33 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     return failed(item, before, before, "changed since; left as is");
   }
   const plan = planFor(target, live, desired);
+  // A restoring add must not point at a profile that was removed or created (maybe under a reused
+  // id) since the run. A label whose profile was already gone before the run is restored as it was.
+  const since = target.kind === "clear" ? undefined : target.since;
+  const addBlock = (label: string): string | null => {
+    const id = label.slice(PROFILE_LABEL_PREFIX.length);
+    if (io.profileRemoving?.(id)) return "profile is being removed";
+    if (since !== undefined && io.profileChangedSince?.(id, since)) return PROFILE_CHANGED;
+    return null;
+  };
   if (target.kind === "restore") {
-    // A restoring add must not point at a profile that was removed or created (maybe under a reused
-    // id) since the run, and needs a readable profile list like any other write. A label whose
-    // profile was already gone before the run is restored as it was.
+    // Undo needs a readable profile list, so it does not carry on unattended once the screen is gone.
+    for (const label of [...plan.add, ...plan.remove]) {
+      if (io.profileStatus(label.slice(PROFILE_LABEL_PREFIX.length)) === "unknown") return failed(item, before, before, PROFILES_UNKNOWN);
+    }
     for (const label of plan.add) {
-      const id = label.slice(PROFILE_LABEL_PREFIX.length);
-      if (io.profileStatus(id) === "unknown") return failed(item, before, before, PROFILES_UNKNOWN);
-      if (io.profileRemoving?.(id)) return failed(item, before, before, "profile is being removed");
-      if (target.since !== undefined && io.profileChangedSince?.(id, target.since)) {
-        return failed(item, before, before, PROFILE_CHANGED);
-      }
+      const block = addBlock(label);
+      if (block) return failed(item, before, before, block);
     }
   }
   if (plan.add.length === 0 && plan.remove.length === 0) return succeeded(item, "unchanged", before, before);
 
   // 2. Writes: adds first. An assignment stops at its first rejection; a clear keeps removing.
   let firstError: unknown = null;
-  const edits = [
-    ...plan.add.map((label) => ({ label, assigned: true })),
-    ...plan.remove.map((label) => ({ label, assigned: false })),
-  ];
+  const adds = plan.add.map((label) => ({ label, assigned: true }));
+  const removes = plan.remove.map((label) => ({ label, assigned: false }));
+  // Putting labels back in order removes them first, or the removal would undo the add.
+  const edits = plan.add.some((label) => plan.remove.includes(label)) ? [...removes, ...adds] : [...adds, ...removes];
   const attemptedAdds = new Set<string>();
   const attemptedRemoves = new Set<string>();
   for (const edit of edits) {
@@ -294,7 +301,7 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
       const after = await io.readLabels(item);
       if (after === null) return failed(item, before, null, "workspace no longer exists");
       const profiles = unique(profileLabelsOf(after));
-      if (sameSet(profiles, desired)) return succeeded(item, "assigned", before, profiles);
+      if (sameSeq(profiles, desired)) return succeeded(item, "assigned", before, profiles);
     } catch {
       // Fall through to settle, which retries the read.
     }
@@ -320,7 +327,7 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   // device; the run still succeeded, but Undo must not put that label back.
   const removedElsewhere = (labels: readonly string[]) =>
     before.some((label) => !labels.includes(label) && !attemptedRemoves.has(label));
-  if (sameSet(observed, desired)) return succeeded(item, "assigned", before, observed, removedElsewhere(observed));
+  if (sameSeq(observed, desired)) return succeeded(item, "assigned", before, observed, removedElsewhere(observed));
 
   const addedTarget = desired.some((label) => observed.includes(label) && !before.includes(label));
   let finalLabels = observed;
@@ -339,7 +346,9 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
       landed.filter((label) => before.includes(label)),
       before.filter((label) => landed.includes(label)),
     );
-    for (const [label, assigned] of orderKept
+    // The profile may have been removed or created again since; a rollback must not bring its label back.
+    const writes = orderKept && !restoreAdds.some((label) => addBlock(label) || io.profileStatus(label.slice(PROFILE_LABEL_PREFIX.length)) === "unknown");
+    for (const [label, assigned] of writes
       ? [
           ...restoreAdds.map((label) => [label, true] as const),
           ...restoreRemoves.map((label) => [label, false] as const),
@@ -356,14 +365,14 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     if (again === "unreadable") return failed(item, before, null, COULD_NOT_CONFIRM);
     if (again === null) return failed(item, before, null, "workspace no longer exists");
     finalLabels = unique(profileLabelsOf(again));
-    if (sameSet(finalLabels, desired)) return succeeded(item, "assigned", before, finalLabels, removedElsewhere(finalLabels));
+    if (sameSeq(finalLabels, desired)) return succeeded(item, "assigned", before, finalLabels, removedElsewhere(finalLabels));
   }
 
   if (sameSeq(finalLabels, before)) {
     return failed(item, before, finalLabels, addedTarget ? "change undone" : `no change: ${reasonText}`);
   }
   // Anything here that this run did not add or take away was done by another device.
-  const foreign = finalLabels.filter((label) => !before.includes(label) && !desired.includes(label));
+  const foreign = finalLabels.filter((label) => !before.includes(label) && !attemptedAdds.has(label));
   const lostElsewhere = before.filter((label) => !finalLabels.includes(label) && !attemptedRemoves.has(label));
   if (foreign.length > 0 || lostElsewhere.length > 0) {
     return failed(item, before, finalLabels, "another device changed this workspace; press again", true);
@@ -538,9 +547,16 @@ export function prunePick(pick: PickState, hostId: string, listed: Iterable<stri
 }
 
 /** After a run the selection is exactly the failed workspaces (none when every one succeeded); select mode opens for a retry. */
-export function adoptResult(hostId: string, result: { retryKeys: readonly string[] } | null): { pick: PickState; selectMode: boolean } | null {
+export function adoptResult(
+  hostId: string,
+  result: { retryKeys: readonly string[] } | null,
+  listed: Iterable<string>,
+  loading = false,
+): { pick: PickState; selectMode: boolean } | null {
   if (!result) return null;
-  return { pick: pickKeys(hostId, new Set(result.retryKeys)), selectMode: result.retryKeys.length > 0 };
+  // A workspace that is not listed (it vanished during the run) is not selected, or it would come back selected.
+  const pick = prunePick(pickKeys(hostId, new Set(result.retryKeys)), hostId, listed, loading);
+  return { pick, selectMode: result.retryKeys.length > 0 };
 }
 
 /** The discard confirmation belongs to the undo record that was current when it opened. */

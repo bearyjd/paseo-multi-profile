@@ -146,7 +146,7 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   // in the selection, so the "still selected" text is true on any instance of the screen.
   if (hostState.result !== mergedResult) {
     setMergedResult(hostState.result);
-    const adopted = adoptResult(hostId, hostState.result);
+    const adopted = adoptResult(hostId, hostState.result, listedKeys, !listArrived.current);
     if (adopted) {
       setPick(adopted.pick);
       if (adopted.selectMode) setSelectMode(true);
