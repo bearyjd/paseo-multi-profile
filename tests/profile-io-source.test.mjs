@@ -70,7 +70,7 @@ describe("profile import and export source checks", () => {
     const screen = read("client/manage.tsx");
     const card = read("client/profile-io.tsx");
     expect(screen).toMatch(/const removing = removals > 0/);
-    expect(screen).toMatch(/setRemovals\(\(count\) => count \+ 1\)\s*;\s*try \{\s*await removeProfile\(id\);\s*\} finally \{\s*setRemovals\(\(count\) => count - 1\)/);
+    expect(screen).toMatch(/setRemovals\(\(count\) => count \+ 1\)\s*;\s*try \{\s*await removeProfile\(id\);\s*\} finally \{\s*(?:endRemoval\(\);\s*)?setRemovals\(\(count\) => count - 1\)/);
     expect(screen).toMatch(/<ScrollView contentContainerStyle=\{styles\.body\}[^>]*>\s*<Text style=\{styles\.h\}>Profile settings are unreadable/);
     expect(card).toMatch(/\(editing \|\| removing\) && blocked \? <Text style=\{muted\}>\{blocked\}<\/Text>/);
     // Try again has the same 44 point target as the other buttons; label revival looks at this host only.
@@ -97,7 +97,7 @@ describe("profile import and export source checks", () => {
     expect(screen).toMatch(/listChangeAction\(previousKey\.current, profilesKey\)/);
     // The editor: blocked while importing, leaves with a message, saves through the shared mapping.
     expect(screen).toMatch(/function startEdit[\s\S]*?editBlocked\(io\)/);
-    expect(screen).toMatch(/setEditing\(null\);\s*setAddMessage\(EDITOR_REMOVED_MESSAGE\)/);
+    expect(screen).toMatch(/setEditing\(null\);\s*(?:setTyping\(false\);\s*)?setAddMessage\(EDITOR_REMOVED_MESSAGE\)/);
     expect(screen).toMatch(/editedProfile\(live, \{ name: editName, envText, providers \}\)/);
     expect(screen).not.toMatch(/parseEnv/);
     // The unreadable screen keeps the import visible and offers a retry.
