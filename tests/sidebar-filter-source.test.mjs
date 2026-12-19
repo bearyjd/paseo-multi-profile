@@ -69,7 +69,13 @@ describe("sidebar filter sources", () => {
     expect(view).not.toMatch(/setPinning|assignProfile\(paseo[^)]*\)\s*;\s*\n\s*setOpen/);
     const rows = view.match(/<WorkspaceRow\b[\s\S]*?\/>/g) ?? [];
     expect(rows).toHaveLength(2);
-    for (const row of rows) expect(row).toMatch(/busy=\{busyKeys\.has\(reference\.key\)\}[\s\S]*onRun=/);
+    const guarded = "onRun={(action, label, run) => runOperation(reference.key, label, action, run)}";
+    for (const row of rows) {
+      expect(row).toMatch(/busy=\{busyKeys\.has\(reference\.key\)\}[\s\S]*onRun=/);
+      expect(row).toContain(guarded);
+    }
+    expect(view.split(guarded).length - 1).toBe(2);
+    expect(view.match(/onRun=\{/g) ?? []).toHaveLength(2);
     expect(view).toContain("onStart: () => setOperationErrors(NO_OPERATION_ERRORS)");
     expect(view).toContain("withOperationError(errors, key, message)");
     expect(view).not.toMatch(/useState<string \| null>\(null\)[\s\S]{0,40}operationError\b/);
@@ -85,7 +91,9 @@ describe("sidebar filter sources", () => {
   it("bounds the pinned error list so it cannot cover the viewport", () => {
     const at = view.indexOf("operationErrors].map(");
     const before = view.slice(Math.max(0, at - 200), at);
-    expect(before).toMatch(/<ScrollView nestedScrollEnabled style=\{\{ maxHeight: \d+ \}\}>/);
+    expect(before).toMatch(
+      /<ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style=\{\{ maxHeight: \d+ \}\}>/,
+    );
   });
   it("disarms rows whenever the resolved active chip changes, not only on a tap", () => {
     expect(view).toMatch(/useEffect\(\(\) => \{\s*setResetToken\(\(count\) => count \+ 1\);\s*\}, \[active\]\);/);
@@ -127,6 +135,9 @@ describe("sidebar filter sources", () => {
       expect(before).toMatch(/onRun\(/);
     }
   });
+  it("checks the archive result inside the guarded callback", () => {
+    expect(view).toContain("throwOnArchiveError(await paseo.workspaces.ref(reference).archive())");
+  });
   it("retries a failed Recent settings read only after the previous reload settles", () => {
     expect(view).toMatch(
       /if \(recentState\.status !== "error"\) return;\s*const timer = setTimeout\(\(\) => \{[^]*?recentState\.reload\(\)\.then\(again, again\);\s*\}, 5000\);\s*return \(\) => clearTimeout\(timer\);\s*\}, \[recentState\.status, recentRetry\]\)/,
@@ -144,7 +155,10 @@ describe("sidebar filter sources", () => {
   it("wires typing to filtering and honors temporary expansion only while filtering", () => {
     expect(view).toMatch(/<TextInput[^>]*onChangeText=\{changeText\}/);
     expect(view).toMatch(/value=\{text\}/);
-    expect(view).toContain("const isOpen = (key: string) => !(filtering ? filterCollapsed : collapsed).has(key);");
+    // The decision itself is isSectionOpen, tested on real inputs; the view must use it for every section.
+    expect(view).toContain("const isOpen = (key: string) => isSectionOpen(filtering, collapsed, filterCollapsed, key);");
+    expect(view).not.toMatch(/!collapsed\.has\(|collapsed\.has\(/);
+    expect(view).not.toMatch(/\.has\((section|group)Key\)/);
   });
   it("disarms every row and menu when the chip changes, in tree rows as well as lists", () => {
     const handler = body(view, "choose");

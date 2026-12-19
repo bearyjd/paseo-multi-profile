@@ -37,6 +37,7 @@ import {
   anyActive,
   filterSummary,
   headerAction,
+  isSectionOpen,
   keysOf,
   limitFilterText,
   matchWhere,
@@ -47,6 +48,7 @@ import {
   runGuarded,
   shouldAnnounce,
   shouldResetRows,
+  throwOnArchiveError,
   withOperationError,
   failureLabel,
   withoutOperationError,
@@ -188,7 +190,9 @@ function WorkspaceRow({
       return;
     }
     const started = epoch.current;
-    const ok = await onRun("archive", failureName, () => paseo.workspaces.ref(reference).archive());
+    const ok = await onRun("archive", failureName, async () =>
+      throwOnArchiveError(await paseo.workspaces.ref(reference).archive()),
+    );
     if (!ok && started === epoch.current) setConfirmArchive(false);
   }
 
@@ -763,7 +767,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     }
     void activeState.save({ ...activeState.values, collapsed: action.collapsed }, activeState.revision);
   };
-  const isOpen = (key: string) => !(filtering ? filterCollapsed : collapsed).has(key);
+  const isOpen = (key: string) => isSectionOpen(filtering, collapsed, filterCollapsed, key);
   const changeText = (next: string) => {
     const limited = limitFilterText(next);
     if (shouldResetRows(text, limited)) setResetToken((count) => count + 1);
@@ -811,7 +815,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
       {/* Sticky and first, so a failure stays in view however far the list is scrolled. */}
       <View style={{ backgroundColor: theme.colors.surface0 }}>
-        <ScrollView nestedScrollEnabled style={{ maxHeight: 160 }}>
+        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: 160 }}>
           {[...operationErrors].map(([errorKey, message]) => (
             <View key={errorKey} style={{ flexDirection: "row", alignItems: "center", paddingLeft: 12 }}>
               <Text

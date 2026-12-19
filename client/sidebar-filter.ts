@@ -151,6 +151,16 @@ export function nextCollapse(
   return filtering ? { saved, temporary: flip(temporary) } : { saved: flip(saved), temporary };
 }
 
+/** Whether a header's section shows its rows: while filtering only the in-memory set counts. */
+export function isSectionOpen(
+  filtering: boolean,
+  saved: ReadonlySet<string>,
+  temporary: ReadonlySet<string>,
+  key: string,
+): boolean {
+  return !(filtering ? temporary : saved).has(key);
+}
+
 /** What a header tap does: change the in-memory set while filtering, else the saved layout. */
 export function headerAction(
   filtering: boolean,
@@ -202,6 +212,11 @@ export function failureLabel(workspaceLabel: string, projectName: string): strin
 export function describeOperationError(action: string, workspaceLabel: string, cause: unknown): string {
   const reason = cause instanceof Error ? cause.message : String(cause);
   return `Could not ${action} ${workspaceLabel}: ${reason}`;
+}
+
+/** The SDK can resolve an archive with an error value instead of rejecting; make that a failure. */
+export function throwOnArchiveError(result: { error?: string | null } | null | undefined): void {
+  if (result?.error) throw new Error(result.error);
 }
 
 /**

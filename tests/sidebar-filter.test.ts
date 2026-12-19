@@ -21,6 +21,8 @@ import {
   announcementSignature,
   describeOperationError,
   headerAction,
+  isSectionOpen,
+  throwOnArchiveError,
   keysOf,
   limitFilterText,
   matchWhere,
@@ -248,6 +250,52 @@ describe("nextCollapse", () => {
     expect(reconcileTemporary(cleared, { text: "login", active: "home" }).set.size).toBe(0);
     const chip = reconcileTemporary(first, { text: "login", active: "work" });
     expect(reconcileTemporary(chip, { text: "login", active: "home" }).set.size).toBe(0);
+  });
+});
+
+describe("isSectionOpen", () => {
+  const saved = new Set(["p:saved"]);
+  const temporary = new Set(["p:temp"]);
+  it("reads the saved set when not filtering", () => {
+    expect(isSectionOpen(false, saved, temporary, "p:saved")).toBe(false);
+    expect(isSectionOpen(false, saved, temporary, "p:temp")).toBe(true);
+  });
+  it("reads only the temporary set while filtering, so a saved collapse expands", () => {
+    expect(isSectionOpen(true, saved, temporary, "p:saved")).toBe(true);
+    expect(isSectionOpen(true, saved, temporary, "p:temp")).toBe(false);
+  });
+});
+
+describe("archive that resolves with an error", () => {
+  it("is a failure: the guard reports it and the confirmation stays armed", async () => {
+    const inFlight = new Set<string>();
+    const errors: string[] = [];
+    const ok = await runGuarded({
+      inFlight,
+      key: "w:1",
+      workspaceLabel: "main in Alto",
+      action: "archive",
+      run: async () => throwOnArchiveError(await Promise.resolve({ archivedAt: null, error: "dirty tree" })),
+      onStart: () => {},
+      onError: (message) => errors.push(message),
+      onChange: () => {},
+    });
+    expect(ok).toBe(false);
+    expect(errors).toEqual(["Could not archive main in Alto: dirty tree"]);
+    expect(inFlight.size).toBe(0);
+  });
+  it("is a success when no error comes back", async () => {
+    const ok = await runGuarded({
+      inFlight: new Set(),
+      key: "w:1",
+      workspaceLabel: "x",
+      action: "archive",
+      run: async () => throwOnArchiveError({ archivedAt: "now", error: null } as { error: string | null }),
+      onStart: () => {},
+      onError: () => {},
+      onChange: () => {},
+    });
+    expect(ok).toBe(true);
   });
 });
 

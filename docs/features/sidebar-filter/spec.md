@@ -236,3 +236,9 @@ Codex review of the branch:
 14. Medium, unbounded sticky error container: accepted. The error list sits in a `ScrollView` with `maxHeight: 160` and `nestedScrollEnabled`; source test added (fails without it).
 15. Medium, tests do not prove `runOperation` uses the persistent ref: accepted as a test gap (production already passes `inFlight.current`). The test now asserts the ref declaration, `inFlight: inFlight.current` and no `inFlight: new Set`.
 16. Low, footer live region and status role untested: accepted; test asserts both on the footer.
+
+Codex review of the branch (second pass):
+
+17. Medium, an archive that resolves with an error value was treated as success: accepted. The SDK can resolve `{ archivedAt: null, error }` instead of rejecting. The archive callback now passes the result through `throwOnArchiveError`, so `runGuarded` reports the error and the row keeps its confirmation armed. Unit test with a resolved failure (fails without it).
+18. Medium, the nested error `ScrollView` swallowed the first tap with the filter keyboard open: accepted. It now sets `keyboardShouldPersistTaps="handled"`; source test (fails without it).
+19. Low, guard-wiring and temporary-expansion tests matched loose text: accepted. The open/closed decision is the pure `isSectionOpen(filtering, saved, temporary, key)`, tested on real inputs, and the source test requires the view to call it and not read `collapsed.has(`. The guard test requires both rows to pass the exact `runOperation` wrapper as `onRun` and no other `onRun=`.
