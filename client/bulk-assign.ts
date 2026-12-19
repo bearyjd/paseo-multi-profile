@@ -22,7 +22,12 @@ export type Item = {
 export type Target =
   | { kind: "assign"; id: string }
   | { kind: "clear" }
-  | { kind: "restore"; entries: Readonly<Record<string, { labels: readonly string[]; expected: readonly string[] }>> };
+  | {
+      kind: "restore";
+      entries: Readonly<Record<string, { labels: readonly string[]; expected: readonly string[] }>>;
+      /** Profile removal count when the run being undone started; a profile removed after that is not restored. */
+      since?: number;
+    };
 
 export type BulkOutcome = {
   key: string;
@@ -35,6 +40,8 @@ export type BulkOutcome = {
   /** Profile labels observed last; null when the workspace could not be read. */
   after: string[] | null;
   item: Item;
+  /** True when the final labels include changes by someone else, so Undo must not touch this workspace. */
+  noUndo?: boolean;
 };
 
 export type Io = {
@@ -43,6 +50,8 @@ export type Io = {
   write(item: Item, label: string, assigned: boolean): Promise<void>;
   /** The latest profile list, not one captured when the button was pressed. "unknown" when it cannot be read now. */
   profileStatus(id: string): "present" | "removed" | "unknown";
+  /** True when the profile was removed after the marker `since` (see `profileEpoch`), even if one with that id exists again. */
+  profileRemovedSince?(id: string, since: number): boolean;
   lock<T>(key: string, fn: () => Promise<T>): Promise<T>;
 };
 
@@ -154,8 +163,18 @@ export async function runBulkAssign(options: RunOptions): Promise<BulkOutcome[] 
   return outcomes;
 }
 
-function failed(item: Item, before: string[], after: string[] | null, reason: string): BulkOutcome {
-  return { key: item.key, title: item.title, projectTitle: item.projectTitle, status: "failed", reason, before, after, item };
+function failed(item: Item, before: string[], after: string[] | null, reason: string, noUndo = false): BulkOutcome {
+  return {
+    key: item.key,
+    title: item.title,
+    projectTitle: item.projectTitle,
+    status: "failed",
+    reason,
+    before,
+    after,
+    item,
+    ...(noUndo ? { noUndo: true } : {}),
+  };
 }
 
 function succeeded(item: Item, status: "assigned" | "unchanged", before: string[], after: string[]): BulkOutcome {
@@ -209,6 +228,15 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     return failed(item, before, before, "changed since; left as is");
   }
   const plan = planFor(target, live, desired);
+  if (target.kind === "restore" && target.since !== undefined && io.profileRemovedSince) {
+    // A restoring add must not point at a profile that was removed (and maybe created again under
+    // the same id) since the run. A profile that was already gone before the run is restored as it was.
+    for (const label of plan.add) {
+      if (io.profileRemovedSince(label.slice(PROFILE_LABEL_PREFIX.length), target.since)) {
+        return failed(item, before, before, "profile was removed");
+      }
+    }
+  }
   if (plan.add.length === 0 && plan.remove.length === 0) return succeeded(item, "unchanged", before, before);
 
   // 2. Writes: adds first. An assignment stops at its first rejection; a clear keeps removing.
@@ -217,7 +245,10 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     ...plan.add.map((label) => ({ label, assigned: true })),
     ...plan.remove.map((label) => ({ label, assigned: false })),
   ];
+  const attemptedAdds = new Set<string>();
+  const attemptedRemoves = new Set<string>();
   for (const edit of edits) {
+    (edit.assigned ? attemptedAdds : attemptedRemoves).add(edit.label);
     try {
       await io.write(item, edit.label, edit.assigned);
     } catch (cause) {
@@ -259,11 +290,11 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   const addedTarget = desired.some((label) => observed.includes(label) && !before.includes(label));
   let finalLabels = observed;
   if (target.kind !== "clear") {
-    // Put back what this run took away, then remove only what this run added. Labels another
-    // device added are never touched, and a failed restoring add stops the removals so the
-    // workspace is not left with fewer profiles than it started with.
-    const ours = desired.filter((label) => !before.includes(label));
-    const restoreAdds = before.filter((label) => !observed.includes(label));
+    // Put back what this run tried to take away, then remove only what this run tried to add.
+    // Labels another device added or removed are never touched, and a failed restoring add stops
+    // the removals so the workspace is not left with fewer profiles than it started with.
+    const ours = desired.filter((label) => !before.includes(label) && attemptedAdds.has(label));
+    const restoreAdds = before.filter((label) => attemptedRemoves.has(label) && !observed.includes(label));
     const restoreRemoves = observed.filter((label) => ours.includes(label));
     for (const [label, assigned] of [
       ...restoreAdds.map((label) => [label, true] as const),
@@ -288,7 +319,7 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   }
   const foreign = finalLabels.filter((label) => !before.includes(label) && !desired.includes(label));
   if (foreign.length > 0) {
-    return failed(item, before, finalLabels, "another device changed this workspace; press again");
+    return failed(item, before, finalLabels, "another device changed this workspace; press again", true);
   }
   return failed(item, before, finalLabels, `now has ${names(finalLabels)}; press again to fix`);
 }
@@ -401,7 +432,7 @@ export function summarizeBulk(
  * label of a clear removed and the other rejected), whenever its final labels are known.
  */
 export function undoPlan(outcomes: readonly BulkOutcome[]): { items: Item[]; target: Target } {
-  const changed = outcomes.filter((o) => o.after !== null && !sameSet(o.after, o.before));
+  const changed = outcomes.filter((o) => !o.noUndo && o.after !== null && !sameSet(o.after, o.before));
   const entries: Record<string, { labels: string[]; expected: string[] }> = {};
   for (const o of changed) entries[o.key] = { labels: o.before, expected: o.after ?? [] };
   return { items: changed.map((o) => o.item), target: { kind: "restore", entries } };
@@ -423,3 +454,75 @@ export function currentProfileText(labels: readonly string[], known: ReadonlyMap
   const first = known.get(names[0]) ?? names[0];
   return names.length > 1 ? `${first} (${names.length} labels)` : first;
 }
+
+// ---- screen decisions kept pure so they can be tested without rendering ----
+
+/** After a run the selection is exactly the failed workspaces: none at all when every one succeeded. */
+export function selectionAfterResult(result: { retryKeys: readonly string[] } | null): Set<string> {
+  return new Set(result ? result.retryKeys : []);
+}
+
+/** Identifies a selection, so a confirmation made for one selection never applies to another. */
+export const selectionSignature = (keys: Iterable<string>): string => [...keys].sort().join("\u0000");
+
+export type Confirm = { hostId: string; signature: string } | null;
+
+export function confirmIsActive(confirm: Confirm, hostId: string, keys: Iterable<string>): boolean {
+  return confirm !== null && confirm.hostId === hostId && confirm.signature === selectionSignature(keys);
+}
+
+/** Where focus goes when a run starts and when it ends. */
+export function focusAfterRun(state: { selectedCount: number; profileCount: number }): "first-profile" | "clear-profile" | "summary" {
+  if (state.selectedCount === 0) return "summary";
+  return state.profileCount > 0 ? "first-profile" : "clear-profile";
+}
+
+/** The target of a press and the profile name read at that moment, not when the run finishes. */
+export function pressTarget(
+  press: { kind: "assign"; id: string } | { kind: "clear" },
+  names: ReadonlyMap<string, string>,
+): { target: Target; profileName: string } {
+  return press.kind === "assign"
+    ? { target: { kind: "assign", id: press.id }, profileName: names.get(press.id) ?? press.id }
+    : { target: { kind: "clear" }, profileName: "" };
+}
+
+type HostScoped = { hostId: string };
+
+/** Keeps only one host's workspaces, before any grouping, so keys that collide across hosts cannot mix. */
+export const onHost =
+  (hostId: string) =>
+  <T extends HostScoped>(workspace: T): boolean =>
+    workspace.hostId === hostId;
+
+/** Picker sections from project groups of one host's workspaces. `titleOf` gives a workspace's title. */
+export function buildSections(
+  hostId: string,
+  groups: readonly { key: string; title: string | null; items: readonly (WorkspaceRef & { hostId: string })[] }[],
+  titleOf: (reference: WorkspaceRef) => string,
+): { key: string; title: string; items: Item[] }[] {
+  return groups
+    .map((group) => ({
+      key: group.key,
+      title: group.title ?? group.key,
+      items: group.items
+        .filter((reference) => reference.hostId === hostId)
+        .map(
+          (reference): Item => ({
+            key: reference.key,
+            ref: reference,
+            title: titleOf(reference),
+            projectKey: group.key,
+            projectTitle: group.title ?? group.key,
+          }),
+        ),
+    }))
+    .filter((section) => section.items.length > 0);
+}
+
+/** The workspaces a result leaves selected for a retry. */
+export const retryKeysOf = (outcomes: readonly BulkOutcome[]): string[] =>
+  outcomes.filter((outcome) => outcome.status === "failed").map((outcome) => outcome.key);
+
+/** The Select/Done row stays while select mode is on, even with no workspaces listed, so it can be left. */
+export const headerVisible = (listedCount: number, selectMode: boolean): boolean => listedCount > 0 || selectMode;

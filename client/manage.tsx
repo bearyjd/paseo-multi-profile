@@ -6,9 +6,10 @@ import {
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { assignProfileQueued } from "./assign";
 import { getHostState, isProfileBusy, subscribe } from "./assign-lock";
+import { onHost } from "./bulk-assign";
 import { ResultCard, SelectBar, SelectHeader, SelectRows, useBulkAssign } from "./bulk-assign-ui";
 import { removalMessage } from "./project-sections";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -158,13 +159,20 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   // Per device, in memory: whether a text input has focus (the pinned bar steps aside) and the bar's measured height.
   const [typing, setTyping] = useState(false);
   const [barHeight, setBarHeight] = useState(0);
+  // Per device, in memory: bumped after a profile is removed so focus moves to the message, since the focused Remove button is gone.
+  const [removedTick, setRemovedTick] = useState(0);
+  const messageRef = useRef<{ focus?: () => void } | null>(null);
+  useEffect(() => {
+    if (removedTick > 0) messageRef.current?.focus?.();
+  }, [removedTick]);
   const focusProps = { onFocus: () => setTyping(true), onBlur: () => setTyping(false) };
   const bulk = useBulkAssign(state.status === "ready" ? state.values.profiles : null, host.id);
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
   // One group per label in use; used to avoid reusing the id of a removed profile.
   const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
+  // Only this host's workspaces: profiles and their labels are per host.
   const projects = useWorkspaces({
-    where: (workspace) => !workspace.background,
+    where: (workspace) => onHost(host.id)(workspace) && !workspace.background,
     orderBy: (a, b) => a.projectDisplayName.localeCompare(b.projectDisplayName) || a.name.localeCompare(b.name),
     groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
   });
@@ -301,6 +309,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
     );
     const failed = results.filter((result) => result.status === "rejected").length;
     setAddMessage(removalMessage(carriers.length, failed));
+    setRemovedTick((tick) => tick + 1);
   }
 
   function startEdit(profile: Profile) {
@@ -540,7 +549,11 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
         <Pressable accessibilityRole="button" onPress={() => void add()} style={styles.button}>
           <Text style={styles.buttonText}>Add profile</Text>
         </Pressable>
-        {addMessage ? <Text style={styles.muted}>{addMessage}</Text> : null}
+        {addMessage ? (
+          <View ref={messageRef as never} accessible focusable accessibilityLiveRegion="polite">
+            <Text style={styles.muted}>{addMessage}</Text>
+          </View>
+        ) : null}
         {state.saveError ? <Text style={styles.danger}>{String(state.saveError)}</Text> : null}
       </View>
       <Text style={[styles.h, { marginTop: 8 }]}>Assign workspaces</Text>
@@ -551,7 +564,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
       </Text>
       <ResultCard c={bulk} theme={theme} cardStyle={styles.card} />
       <View style={styles.card}>
-        {projects.length === 0 ? (
+        {projects.length === 0 && !bulk.selectMode ? (
           <Text style={styles.muted}>No workspaces yet.</Text>
         ) : (
           <>

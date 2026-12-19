@@ -24,34 +24,66 @@ export function lock<T>(hostId: string, key: string, fn: () => Promise<T>): Prom
   return result;
 }
 
-const knownProfiles = new Map<string, ReadonlySet<string>>();
+/** Who published a profile list: each mounted screen has its own token, so one closing cannot withdraw another's list. */
+export type Owner = object;
+const SHARED_OWNER: Owner = {};
+const published = new Map<string, Map<Owner, ReadonlySet<string>>>();
+const lastSeen = new Map<string, ReadonlySet<string>>();
+const removedAt = new Map<string, number>();
+let removals = 0;
 
 /**
  * The profile ids the Profiles screen last saw for the host. Per device, in memory. Only a mounted
- * screen can read the profile settings, so the screen publishes them and withdraws them when it
- * goes away. A run reads this at each workspace's turn: a deletion seen on the screen stops the
- * remaining writes, and once the screen is gone the answer is "unknown" and the remaining
- * workspaces are not written, rather than trusting a list that nothing keeps current.
+ * screen can read the profile settings, so each screen publishes them under its own token and
+ * withdraws only its own. The newest list from a remaining screen answers. A run reads this at
+ * each workspace's turn: a deletion seen on a screen stops the remaining writes, and once every
+ * screen is gone the answer is "unknown" and the remaining workspaces are not written. A removal
+ * is also remembered (an id that disappears between two published lists), so Undo can tell a
+ * profile that was deleted and created again under the same id from the one it saw. A removal
+ * and re-creation that happen entirely while no screen is mounted cannot be seen; that is an
+ * accepted limit.
  */
-export function publishProfiles(hostId: string, ids: Iterable<string>): void {
-  knownProfiles.set(hostId, new Set(ids));
+export function publishProfiles(hostId: string, ids: Iterable<string>, owner: Owner = SHARED_OWNER): void {
+  const next = new Set(ids);
+  const previous = lastSeen.get(hostId);
+  if (previous) {
+    for (const id of previous) if (!next.has(id)) removedAt.set(`${hostId}\u0000${id}`, ++removals);
+  }
+  lastSeen.set(hostId, next);
+  const owners = published.get(hostId) ?? new Map<Owner, ReadonlySet<string>>();
+  owners.delete(owner);
+  owners.set(owner, next);
+  published.set(hostId, owners);
 }
 
-export function withdrawProfiles(hostId: string): void {
-  knownProfiles.delete(hostId);
+export function withdrawProfiles(hostId: string, owner: Owner = SHARED_OWNER): void {
+  const owners = published.get(hostId);
+  if (!owners) return;
+  owners.delete(owner);
+  if (owners.size === 0) published.delete(hostId);
+}
+
+/** A marker for "now" in the order of profile removals; pass it back to `profileStatus` as `since`. */
+export function profileEpoch(): number {
+  return removals;
 }
 
 export type ProfileStatus = "present" | "removed" | "unknown";
 
 export function profileStatus(hostId: string, id: string): ProfileStatus {
-  const ids = knownProfiles.get(hostId);
-  if (!ids) return "unknown";
-  return ids.has(id) ? "present" : "removed";
+  const owners = published.get(hostId);
+  if (!owners || owners.size === 0) return "unknown";
+  return [...owners.values()][owners.size - 1].has(id) ? "present" : "removed";
+}
+
+/** True when a screen saw the profile disappear after `since`, even if a profile with that id exists again. */
+export function profileRemovedSince(hostId: string, id: string, since: number): boolean {
+  return (removedAt.get(`${hostId}\u0000${id}`) ?? 0) > since;
 }
 
 export type ActiveRun = { target: Target; total: number; done: number };
 
-export type UndoRecord = { label: string; outcomes: readonly BulkOutcome[] };
+export type UndoRecord = { label: string; outcomes: readonly BulkOutcome[]; /** `profileEpoch()` when the run started. */ epoch?: number };
 export type ResultRecord = {
   target: Target;
   profileName: string;
@@ -119,6 +151,9 @@ export function isProfileBusy(hostId: string, profileId: string): boolean {
 export function resetAssignState(): void {
   chains.clear();
   states.clear();
-  knownProfiles.clear();
+  published.clear();
+  lastSeen.clear();
+  removedAt.clear();
+  removals = 0;
   for (const listener of [...listeners]) listener();
 }

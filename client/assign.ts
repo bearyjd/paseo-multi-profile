@@ -1,4 +1,4 @@
-import { lock } from "./assign-lock";
+import { lock, profileStatus } from "./assign-lock";
 import { assignmentPlan } from "../shared/profiles";
 
 type WorkspaceHandle = {
@@ -42,6 +42,11 @@ export function assignProfileQueued(
       }
       if (!fresh) throw new Error("This workspace no longer exists.");
       live = fresh.labels ?? [];
+    }
+    // The profile may have been removed while this waited; writing its label now would orphan it.
+    // Only a removal a screen has seen blocks the edit: with no screen open the status is unknown.
+    if (next !== null && profileStatus(hostId, next) === "removed") {
+      throw new Error("This profile was removed; nothing was changed.");
     }
     await assignProfile(handle, live, next);
   });

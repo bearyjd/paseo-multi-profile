@@ -9,10 +9,20 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   type BulkOutcome,
+  type Confirm,
   type Item,
   type Target,
+  buildSections,
+  confirmIsActive,
   currentProfileText,
   doneAction,
+  focusAfterRun,
+  headerVisible,
+  onHost,
+  pressTarget,
+  retryKeysOf,
+  selectionAfterResult,
+  selectionSignature,
   profileDisplayNames,
   projectFullySelected,
   pruneSelection,
@@ -26,6 +36,8 @@ import {
   type ResultRecord,
   getHostState,
   lock,
+  profileEpoch,
+  profileRemovedSince,
   profileStatus,
   publishProfiles,
   setSession,
@@ -54,19 +66,20 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const paseo = usePaseo();
   const toast = useToast();
   const workspaceGroups = useWorkspaces({
-    where: (workspace) => !workspace.background,
+    where: (workspace) => onHost(hostId)(workspace) && !workspace.background,
     groupBy: (workspace) => ({ key: workspace.ref.key, title: workspace.title ?? workspace.name }),
   });
   const projectGroups = useWorkspaces({
-    where: (workspace) => !workspace.background,
+    where: (workspace) => onHost(hostId)(workspace) && !workspace.background,
     orderBy: (a, b) => a.projectDisplayName.localeCompare(b.projectDisplayName) || a.name.localeCompare(b.name),
     groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
   });
-  const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
+  const labelGroups = useWorkspaces({ where: onHost(hostId), groupBy: (workspace) => workspace.labels });
 
   const [selectMode, setSelectMode] = useState(false);
   const [selection, setSelection] = useState<{ hostId: string; keys: ReadonlySet<string> }>({ hostId, keys: new Set() });
-  const [confirmClearHost, setConfirmClearHost] = useState<string | null>(null);
+  // The Clear confirmation belongs to one host and one exact selection.
+  const [confirmClearFor, setConfirmClearFor] = useState<Confirm>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [mergedResult, setMergedResult] = useState<ResultRecord | null>(null);
@@ -80,11 +93,13 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const profileIds = profiles ? profiles.map((profile) => profile.id) : null;
   const idsText = profileIds ? profileIds.join("\u0000") : null;
   // The registry is how a run keeps seeing profile deletions after this screen is gone.
+  // Each screen publishes under its own token, so closing one cannot withdraw another's list.
+  const owner = useRef<object>({}).current;
   useEffect(() => {
-    if (idsText === null) withdrawProfiles(hostId);
-    else publishProfiles(hostId, idsText === "" ? [] : idsText.split("\u0000"));
-  }, [idsText, hostId]);
-  useEffect(() => () => withdrawProfiles(hostId), [hostId]);
+    if (idsText === null) withdrawProfiles(hostId, owner);
+    else publishProfiles(hostId, idsText === "" ? [] : idsText.split("\u0000"), owner);
+  }, [idsText, hostId, owner]);
+  useEffect(() => () => withdrawProfiles(hostId, owner), [hostId, owner]);
 
   // Every index is by host and key: two hosts can list the same workspace key.
   const titles = new Map<string, string>();
@@ -98,23 +113,11 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
       labelsOf.set(reference.key, [...(labelsOf.get(reference.key) ?? []), String(group.key)]);
     }
   }
-  const sections = projectGroups
-    .map((group) => ({
-      key: group.key,
-      title: group.title ?? group.key,
-      items: group.items
-        .filter((reference) => reference.hostId === hostId)
-        .map(
-          (reference): Item => ({
-            key: reference.key,
-            ref: reference,
-            title: titles.get(hostKey(reference.hostId, reference.key)) ?? reference.id,
-            projectKey: group.key,
-            projectTitle: group.title ?? group.key,
-          }),
-        ),
-    }))
-    .filter((section) => section.items.length > 0);
+  const sections = buildSections(
+    hostId,
+    projectGroups,
+    (reference) => titles.get(hostKey(reference.hostId, reference.key)) ?? reference.id,
+  );
   const allItems = sections.flatMap((section) => section.items);
   const selected = pruneSelection(
     selection.hostId === hostId ? selection.keys : new Set<string>(),
@@ -124,14 +127,15 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
 
   const hostState = useSyncExternalStore(subscribe, () => getHostState(hostId));
   const running = hostState.run !== null;
-  const confirmClear = confirmClearHost === hostId;
+  const confirmClear = confirmIsActive(confirmClearFor, hostId, selected);
   // A new result (also one finished while this screen was closed) puts its failed workspaces back
   // in the selection, so the "still selected" text is true on any instance of the screen.
   if (hostState.result !== mergedResult) {
     setMergedResult(hostState.result);
-    if (hostState.result && hostState.result.retryKeys.length > 0) {
-      setSelection({ hostId, keys: new Set(hostState.result.retryKeys) });
-      setSelectMode(true);
+    if (hostState.result) {
+      // Exactly the failed workspaces, and none at all after a run that fully succeeded.
+      setSelection({ hostId, keys: selectionAfterResult(hostState.result) });
+      if (hostState.result.retryKeys.length > 0) setSelectMode(true);
     }
   }
   const names = profileDisplayNames(list);
@@ -148,7 +152,10 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const wasRunning = useRef(running);
   useEffect(() => {
     if (running) summaryRef.current?.focus?.();
-    else if (wasRunning.current) firstChipRef.current?.focus?.();
+    else if (wasRunning.current) {
+      const place = focusAfterRun({ selectedCount: selected.size, profileCount: list.length });
+      (place === "summary" ? summaryRef : place === "first-profile" ? firstChipRef : clearChipRef).current?.focus?.();
+    }
     wasRunning.current = running;
   }, [running]);
   useEffect(() => {
@@ -157,9 +164,12 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
 
   async function execute(target: Target, items: readonly Item[], profileName: string) {
     if (items.length === 0 || getHostState(hostId).run) return;
-    if (profileIds) publishProfiles(hostId, profileIds);
-    setConfirmClearHost(null);
+    if (profileIds) publishProfiles(hostId, profileIds, owner);
+    // Move focus off the pressed chip before it is disabled by the run starting.
+    summaryRef.current?.focus?.();
+    setConfirmClearFor(null);
     setExpanded(false);
+    const epoch = profileEpoch();
     const total = items.length;
     toast.show(`Assigning ${total} workspaces…`);
     const outcomes = await runBulkAssign({
@@ -175,6 +185,7 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
           await paseo.workspaces.ref(item.ref as WorkspaceRef).setLabel(label, { assigned });
         },
         profileStatus: (id) => profileStatus(hostId, id),
+        profileRemovedSince: (id, since) => profileRemovedSince(hostId, id, since),
         lock: (key, fn) => lock(hostId, key, fn),
       },
       nameOf: (id) => known.get(id) ?? id,
@@ -189,21 +200,20 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
         target,
         profileName,
         outcomes,
-        retryKeys: outcomes.filter((outcome) => outcome.status === "failed").map((outcome) => outcome.key),
+        retryKeys: retryKeysOf(outcomes),
       },
-      undo: undoPlan(outcomes).items.length > 0 ? { label: summary.headline, outcomes } : null,
+      undo: undoPlan(outcomes).items.length > 0 ? { label: summary.headline, outcomes, epoch } : null,
     });
     toast.show(summary.headline);
   }
 
   const selectedItems = allItems.filter((item) => selected.has(item.key));
-  const profileName = (id: string) => names.get(id) ?? id;
   const hasUndo = hostState.undo !== null;
 
   function leave() {
     setSelectMode(false);
     select(new Set());
-    setConfirmClearHost(null);
+    setConfirmClearFor(null);
     setConfirmDiscard(false);
     setSession(hostId, { result: null, undo: null });
   }
@@ -229,7 +239,8 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     keepRef,
     twoLabelCount: selectedItems.filter((item) => profileLabelsOf(labelsOf.get(item.key) ?? []).length > 1).length,
     setExpanded,
-    setConfirmClear: (open: boolean) => setConfirmClearHost(open ? hostId : null),
+    setConfirmClear: (open: boolean) =>
+      setConfirmClearFor(open ? { hostId, signature: selectionSignature(selected) } : null),
     enter: () => setSelectMode(true),
     done() {
       const action = doneAction({ running, hasUndo }, false);
@@ -247,13 +258,23 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
       if (!running) select(toggleProject(selected, allItems, projectKey));
     },
     clearSelection: () => select(new Set()),
-    assign: (id: string) => execute({ kind: "assign", id }, selectedItems, profileName(id)),
-    clear: () => execute({ kind: "clear" }, selectedItems, ""),
+    assign(id: string) {
+      const press = pressTarget({ kind: "assign", id }, names);
+      return execute(press.target, selectedItems, press.profileName);
+    },
+    clear() {
+      const press = pressTarget({ kind: "clear" }, names);
+      return execute(press.target, selectedItems, press.profileName);
+    },
     undo() {
       const record = getHostState(hostId).undo;
       if (!record) return;
       const plan = undoPlan(record.outcomes);
-      void execute(plan.target, plan.items, "");
+      void execute(
+        plan.target.kind === "restore" ? { ...plan.target, since: record.epoch } : plan.target,
+        plan.items,
+        "",
+      );
     },
   };
 }
@@ -319,7 +340,8 @@ function TextButton({ theme, label, text, disabled, onPress }: { theme: Theme; l
 
 /** The heading row: Select, or Done (which asks before discarding an Undo record). */
 export function SelectHeader({ c, theme }: { c: BulkController; theme: Theme }) {
-  if (c.allItems.length === 0) return null;
+  // Select mode must stay leavable even when the last listed workspace disappears.
+  if (!headerVisible(c.allItems.length, c.selectMode)) return null;
   return (
     <View style={{ gap: 4 }}>
       {c.confirmDiscard ? (
