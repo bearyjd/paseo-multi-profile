@@ -26,7 +26,7 @@ import {
   View,
 } from "react-native";
 import {
-  MAX_FILTER_LENGTH,
+  announcementSignature,
   composeList,
   displayText,
   emptyKind,
@@ -34,14 +34,17 @@ import {
   filterRefs,
   filterSections,
   filterSummary,
-  nextCollapse,
+  headerAction,
+  keysOf,
+  limitFilterText,
+  matchWhere,
   normalizeFilter,
+  reconcileTemporary,
   recentLimit,
   recentLimitNote,
-  reportOperationError,
+  runGuarded,
   shouldResetRows,
-  temporaryAfterChange,
-  workspaceMatches,
+  type TemporaryCollapse,
 } from "./sidebar-filter";
 import {
   ALL_PROFILES,
@@ -116,7 +119,8 @@ function WorkspaceRow({
   indent = 0,
   showProject = true,
   resetToken,
-  onError,
+  busy,
+  onRun,
 }: {
   reference: WorkspaceRef;
   profiles: readonly Profile[];
@@ -125,15 +129,16 @@ function WorkspaceRow({
   showProject?: boolean;
   /** Changes whenever the filter text changes; clears the menu and a pending archive. */
   resetToken: number;
-  /** Failures are shown by the view, so they survive this row leaving the filtered list. */
-  onError(cause: unknown): void;
+  /** True while this workspace has a move, pin or archive running; the view owns that state. */
+  busy: boolean;
+  /** Runs an operation through the view, so its progress and failure outlive this row. */
+  onRun(action: string, label: string, run: () => Promise<unknown>): Promise<boolean>;
 }) {
   const { theme, navigation, active } = props;
   const workspace = useWorkspace(reference);
   const paseo = usePaseo();
   const [open, setOpen] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
-  const [pinning, setPinning] = useState(false);
   useEffect(() => {
     setOpen(false);
     setConfirmArchive(false);
@@ -153,12 +158,10 @@ function WorkspaceRow({
   const selected = active.workspace?.key === reference.key;
 
   async function assign(next: string | null) {
-    try {
-      await assignProfile(paseo.workspaces.ref(reference), labels, next);
-      setOpen(false);
-    } catch (cause) {
-      onError(cause);
-    }
+    const ok = await onRun("move", label, () =>
+      assignProfile(paseo.workspaces.ref(reference), labels, next),
+    );
+    if (ok) setOpen(false);
   }
 
   async function archive() {
@@ -166,24 +169,14 @@ function WorkspaceRow({
       setConfirmArchive(true);
       return;
     }
-    try {
-      await paseo.workspaces.ref(reference).archive();
-    } catch (cause) {
-      onError(cause);
-      setConfirmArchive(false);
-    }
+    const ok = await onRun("archive", label, () => paseo.workspaces.ref(reference).archive());
+    if (!ok) setConfirmArchive(false);
   }
 
   async function togglePin() {
-    if (!workspace || pinning) return;
-    setPinning(true);
-    try {
-      await paseo.workspaces.ref(reference).setPinned(workspace.pinnedAt === null);
-    } catch (cause) {
-      onError(cause);
-    } finally {
-      setPinning(false);
-    }
+    if (!workspace) return;
+    const pin = workspace.pinnedAt === null;
+    await onRun(pin ? "pin" : "unpin", label, () => paseo.workspaces.ref(reference).setPinned(pin));
   }
 
   return (
@@ -224,8 +217,8 @@ function WorkspaceRow({
         <Pressable
           accessibilityRole="togglebutton"
           accessibilityLabel={`${workspace.pinnedAt ? "Unpin" : "Pin"} workspace ${label}`}
-          accessibilityState={{ checked: workspace.pinnedAt !== null, disabled: pinning }}
-          disabled={pinning}
+          accessibilityState={{ checked: workspace.pinnedAt !== null, disabled: busy }}
+          disabled={busy}
           onPress={() => void togglePin()}
           style={{ alignItems: "center", justifyContent: "center", minWidth: 32, minHeight: 32 }}
         >
@@ -270,6 +263,8 @@ function WorkspaceRow({
               key={profile.id}
               accessibilityRole="button"
               accessibilityLabel={`Move to ${profile.name}`}
+              accessibilityState={{ disabled: busy }}
+              disabled={busy}
               onPress={() => void assign(profile.id)}
               style={{ paddingVertical: 4, paddingHorizontal: 12 }}
             >
@@ -283,6 +278,8 @@ function WorkspaceRow({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Remove from profile"
+              accessibilityState={{ disabled: busy }}
+              disabled={busy}
               onPress={() => void assign(null)}
               style={{ paddingVertical: 4, paddingHorizontal: 12 }}
             >
@@ -294,6 +291,8 @@ function WorkspaceRow({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`${confirmArchive ? "Confirm archive of" : "Archive"} ${label}`}
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
             onPress={() => void archive()}
             style={{ paddingVertical: 4, paddingHorizontal: 12 }}
           >
@@ -473,13 +472,18 @@ function TreeHeader({
   );
 }
 
-/** VoiceOver has no live region, so the count is announced once typing pauses. */
-function FilterAnnouncer({ message }: { message: string | null }) {
+/**
+ * VoiceOver has no live region, so the count is announced once typing pauses. It speaks only when
+ * the signature (count and empty state) changes, not whenever the echoed text does.
+ */
+function FilterAnnouncer({ signature, message }: { signature: string | null; message: string }) {
+  const latest = useRef(message);
+  latest.current = message;
   useEffect(() => {
-    if (message === null || Platform.OS !== "ios") return;
-    const timer = setTimeout(() => AccessibilityInfo.announceForAccessibility(message), 600);
+    if (signature === null || Platform.OS !== "ios") return;
+    const timer = setTimeout(() => AccessibilityInfo.announceForAccessibility(latest.current), 600);
     return () => clearTimeout(timer);
-  }, [message]);
+  }, [signature]);
   return null;
 }
 
@@ -492,11 +496,14 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   // Per device and per session: the filter text is component state and is never saved.
   const [text, setText] = useState("");
   const [resetToken, setResetToken] = useState(0);
-  const [temporary, setTemporary] = useState<{
-    set: ReadonlySet<string>;
-    context: { text: string; active: string };
-  }>({ set: new Set(), context: { text: "", active: "" } });
+  const [temporary, setTemporary] = useState<TemporaryCollapse>({
+    set: new Set(),
+    context: { text: "", active: "" },
+  });
   const [operationError, setOperationError] = useState<string | null>(null);
+  // Per workspace key, owned here so a move, pin or archive stays guarded after its row unmounts.
+  const inFlight = useRef(new Set<string>());
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
   const inputRef = useRef<TextInput>(null);
   const flushing = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -655,13 +662,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   });
   const everything = useWorkspaces();
   const needle = normalizeFilter(text);
-  const matched = useWorkspaces({
-    where: (workspace) => needle !== null && workspaceMatches(needle, workspace),
-  });
-  const keep = useMemo(
-    () => (needle === null ? null : new Set(matched.map((item) => item.key))),
-    [needle, matched],
-  );
+  const matched = useWorkspaces({ where: matchWhere(needle) });
+  const keep = useMemo(() => (needle === null ? null : keysOf(matched)), [needle, matched]);
   const sections = useMemo(
     () => projectSections(groups, assignments, profiles, active, showUnassigned),
     [groups, assignments, profiles, active, showUnassigned],
@@ -678,6 +680,10 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   );
   const filtering = needle !== null;
   const shownText = displayText(text);
+  // Collapses made while filtering are discarded, not only hidden, once the text or chip changes.
+  useEffect(() => {
+    setTemporary((state) => reconcileTemporary(state, { text, active }));
+  }, [text, active]);
 
   if (profileState.status !== "ready" || activeState.status !== "ready") {
     return (
@@ -692,18 +698,19 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const choose = (next: string) =>
     void activeState.save({ ...activeState.values, active: next }, activeState.revision);
   const context = { text, active };
-  const filterCollapsed = temporaryAfterChange(temporary.set, temporary.context, context);
+  // The effect above discards a stale set after the render; until then it reads as empty.
+  const filterCollapsed = reconcileTemporary(temporary, context).set;
   const onHeader = (key: string) => {
-    const next = nextCollapse(filtering, collapsed, filterCollapsed, key);
-    if (filtering) {
-      setTemporary({ set: next.temporary, context });
+    const action = headerAction(filtering, collapsed, filterCollapsed, key);
+    if (action.kind === "temporary") {
+      setTemporary({ set: action.set, context });
       return;
     }
-    void activeState.save({ ...activeState.values, collapsed: [...next.saved] }, activeState.revision);
+    void activeState.save({ ...activeState.values, collapsed: action.collapsed }, activeState.revision);
   };
   const isOpen = (key: string) => !(filtering ? filterCollapsed : collapsed).has(key);
   const changeText = (next: string) => {
-    const limited = next.slice(0, MAX_FILTER_LENGTH);
+    const limited = limitFilterText(next);
     if (shouldResetRows(text, limited)) setResetToken((count) => count + 1);
     setText(limited);
   };
@@ -711,7 +718,17 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     changeText("");
     inputRef.current?.focus();
   };
-  const reportError = (cause: unknown) => reportOperationError(setOperationError, cause);
+  const runOperation = (key: string, workspaceLabel: string, action: string, run: () => Promise<unknown>) =>
+    runGuarded({
+      inFlight: inFlight.current,
+      key,
+      workspaceLabel,
+      action,
+      run,
+      onStart: () => setOperationError(null),
+      onError: setOperationError,
+      onChange: () => setBusyKeys(new Set(inFlight.current)),
+    });
 
   const unfilteredList =
     active === RECENT_WORKSPACES
@@ -773,7 +790,6 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           role="searchbox"
           returnKeyType="search"
           blurOnSubmit
-          maxLength={MAX_FILTER_LENGTH}
           autoCorrect={false}
           autoCapitalize="none"
           spellCheck={false}
@@ -799,15 +815,23 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
         </Text>
       ) : null}
       {operationError ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Dismiss error"
-          onPress={() => setOperationError(null)}
-        >
-          <Text style={{ color: theme.colors.statusDanger, ...detailText, padding: 12 }}>
-            {operationError} (tap to dismiss)
+        <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 12 }}>
+          <Text
+            accessibilityLiveRegion="polite"
+            role="alert"
+            style={{ flex: 1, color: theme.colors.statusDanger, ...detailText, paddingVertical: 12 }}
+          >
+            {operationError}
           </Text>
-        </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss error"
+            onPress={() => setOperationError(null)}
+            style={{ alignItems: "center", justifyContent: "center", minWidth: 44, minHeight: 44 }}
+          >
+            <Icon name="X" size={16} color={theme.colors.statusDanger} />
+          </Pressable>
+        </View>
       ) : null}
       {workspaceList?.map((reference) => (
         <WorkspaceRow
@@ -816,7 +840,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           profiles={profiles}
           props={props}
           resetToken={resetToken}
-          onError={reportError}
+          busy={busyKeys.has(reference.key)}
+          onRun={(action, label, run) => runOperation(reference.key, label, action, run)}
         />
       ))}
       {empty === "initial" && workspaceList ? (
@@ -880,7 +905,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
                               indent={24}
                               showProject={false}
                               resetToken={resetToken}
-                              onError={reportError}
+                              busy={busyKeys.has(reference.key)}
+                              onRun={(action, label, run) => runOperation(reference.key, label, action, run)}
                             />
                           ))
                         : null}
@@ -894,7 +920,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
       <Text accessibilityLiveRegion="polite" role="status" style={{ ...muted, padding: 12 }}>
         {footer}
       </Text>
-      <FilterAnnouncer message={filtering ? footer : null} />
+      <FilterAnnouncer signature={announcementSignature(filtering, shown, empty)} message={footer} />
     </ScrollView>
   );
 }

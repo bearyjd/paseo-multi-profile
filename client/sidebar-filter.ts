@@ -40,17 +40,33 @@ export function workspaceMatches(needle: string, workspace: Matchable): boolean 
   );
 }
 
-/** Keys of the kept workspaces. With no needle nothing is kept (callers then do not filter). */
+/** The query predicate the view hands to useWorkspaces. With no needle nothing matches. */
+export function matchWhere(needle: string | null): (workspace: Matchable) => boolean {
+  return (workspace) => needle !== null && workspaceMatches(needle, workspace);
+}
+
+/** The key set the view builds from the refs the matching query returned. */
+export function keysOf(refs: readonly Keyed[]): Set<string> {
+  return new Set(refs.map((item) => item.key));
+}
+
+/** Reference model of the view's query: keys of the workspaces matchWhere accepts. */
 export function keepSet(
   workspaces: readonly (Matchable & { ref: Keyed })[],
   needle: string | null,
 ): Set<string> {
-  const keep = new Set<string>();
-  if (needle === null) return keep;
-  for (const workspace of workspaces) {
-    if (workspaceMatches(needle, workspace)) keep.add(workspace.ref.key);
+  return keysOf(workspaces.filter(matchWhere(needle)).map((workspace) => workspace.ref));
+}
+
+/** At most MAX_FILTER_LENGTH characters (code points), never ending in half of a surrogate pair. */
+export function limitFilterText(text: string): string {
+  const chars = Array.from(text).slice(0, MAX_FILTER_LENGTH);
+  const last = chars.at(-1);
+  if (last !== undefined && last.length === 1) {
+    const unit = last.charCodeAt(0);
+    if (unit >= 0xd800 && unit <= 0xdbff) chars.pop();
   }
-  return keep;
+  return chars.join("");
 }
 
 export function filterRefs<R extends Keyed>(refs: readonly R[], keep: ReadonlySet<string>): R[] {
@@ -135,13 +151,31 @@ export function nextCollapse(
   return filtering ? { saved, temporary: flip(temporary) } : { saved: flip(saved), temporary };
 }
 
-/** The temporary collapse set is dropped whenever the filter text or the chip changes. */
-export function temporaryAfterChange(
+/** What a header tap does: change the in-memory set while filtering, else the saved layout. */
+export function headerAction(
+  filtering: boolean,
+  saved: ReadonlySet<string>,
   temporary: ReadonlySet<string>,
-  prev: { text: string; active: string },
-  next: { text: string; active: string },
-): ReadonlySet<string> {
-  return prev.text === next.text && prev.active === next.active ? temporary : new Set();
+  key: string,
+): { kind: "temporary"; set: ReadonlySet<string> } | { kind: "saved"; collapsed: string[] } {
+  const next = nextCollapse(filtering, saved, temporary, key);
+  return filtering
+    ? { kind: "temporary", set: next.temporary }
+    : { kind: "saved", collapsed: [...next.saved] };
+}
+
+export type TemporaryCollapse = {
+  set: ReadonlySet<string>;
+  context: { text: string; active: string };
+};
+
+/** The stored temporary collapses are discarded, not just hidden, once the text or chip changed. */
+export function reconcileTemporary(
+  state: TemporaryCollapse,
+  context: { text: string; active: string },
+): TemporaryCollapse {
+  if (state.context.text === context.text && state.context.active === context.active) return state;
+  return { set: new Set(), context };
 }
 
 export function shouldResetRows(prevText: string, nextText: string): boolean {
@@ -159,7 +193,53 @@ export function recentLimitNote(active: string, needle: string | null, state: Re
   return active === RECENT_WORKSPACES && needle !== null && state.status !== "ready";
 }
 
-/** Hand an operation failure to the view-level error line, outside any filtered row. */
-export function reportOperationError(report: (message: string | null) => void, cause: unknown): void {
-  report(cause instanceof Error ? cause.message : String(cause));
+/** Error line text that names the workspace and what was attempted. */
+export function describeOperationError(action: string, workspaceLabel: string, cause: unknown): string {
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  return `Could not ${action} ${workspaceLabel}: ${reason}`;
+}
+
+/**
+ * Run one row operation (move, pin, archive) with view-level bookkeeping, so it survives the row
+ * leaving the filtered list. One operation per workspace at a time: a second request while one is
+ * running does nothing (returns false) and leaves any shown error alone. Starting an operation
+ * clears the previous error; a failure is reported with the workspace named.
+ */
+export async function runGuarded(options: {
+  inFlight: Set<string>;
+  key: string;
+  workspaceLabel: string;
+  action: string;
+  run(): Promise<unknown>;
+  onStart(): void;
+  onError(message: string): void;
+  onChange(): void;
+}): Promise<boolean> {
+  const { inFlight, key } = options;
+  if (inFlight.has(key)) return false;
+  inFlight.add(key);
+  options.onStart();
+  options.onChange();
+  try {
+    await options.run();
+    return true;
+  } catch (cause) {
+    options.onError(describeOperationError(options.action, options.workspaceLabel, cause));
+    return false;
+  } finally {
+    inFlight.delete(key);
+    options.onChange();
+  }
+}
+
+/**
+ * Identity of what a screen reader should hear: the count and the empty state. Null when no filter
+ * is active. Typing more text that leaves both unchanged gives the same signature, so no repeat.
+ */
+export function announcementSignature(
+  filtering: boolean,
+  shown: number,
+  empty: "none" | "initial" | "filtered",
+): string | null {
+  return filtering ? `${shown}|${empty}` : null;
 }

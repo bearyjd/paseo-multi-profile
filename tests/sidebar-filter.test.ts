@@ -13,9 +13,15 @@ import {
   normalizeFilter,
   recentLimitNote,
   recentLimit,
-  reportOperationError,
+  announcementSignature,
+  describeOperationError,
+  headerAction,
+  keysOf,
+  limitFilterText,
+  matchWhere,
+  reconcileTemporary,
+  runGuarded,
   shouldResetRows,
-  temporaryAfterChange,
   workspaceMatches,
 } from "../client/sidebar-filter";
 import { assignProfile } from "../client/assign";
@@ -96,12 +102,21 @@ describe("workspaceMatches and keepSet", () => {
     const sections = [{ id: "home", name: "Home", count: 2, groups: [g] }];
     expect(filterSections(sections, new Set(["alto/a", "alto/b"]))).toEqual(sections);
   });
-  it("2000 workspaces stay fast with and without a needle", () => {
+  it("the production query predicate matches what keepSet keeps, with or without a needle", () => {
+    for (const needle of [null, "login", "myapi", "zzz"]) {
+      const viaQuery = keysOf(all.filter(matchWhere(needle)).map((workspace) => workspace.ref));
+      expect([...viaQuery].sort()).toEqual([...keepSet(all, needle)].sort());
+    }
+    expect(all.filter(matchWhere(null))).toEqual([]);
+  });
+  it("2000 workspaces stay fast through the production predicate, with and without a needle", () => {
     const big = Array.from({ length: 2000 }, (_, i) => snap(String(i), `ws-${i}`, `project-${i % 50}`));
     for (const needle of [null, "ws-19"]) {
+      const where = matchWhere(needle);
       const start = Date.now();
-      keepSet(big, needle);
+      const kept = keysOf(big.filter(where).map((workspace) => workspace.ref));
       expect(Date.now() - start).toBeLessThan(50);
+      expect(kept.size).toBe(needle === null ? 0 : 111);
     }
   });
 });
@@ -135,6 +150,22 @@ describe("filterSections and filterRefs", () => {
     const out = filterSections(built, new Set(["alto/0"]));
     expect(out).toMatchObject([{ name: "Multiple profiles", count: 1 }]);
     expect(out[0].groups[0].items).toEqual([ref("0")]);
+  });
+  it("under a profile chip a mixed project stays whole, so a Work-only match shows under Multiple profiles", () => {
+    const meute = group("alto/meute", [ref("0"), ref("1"), ref("2")]);
+    const assignments = [group("home", [ref("0"), ref("1")]), group("work", [ref("2")])];
+    const keep = keepSet(
+      [snap("0", "alpha", "Pack"), snap("1", "beta", "Pack"), snap("2", "login-fix", "Pack")],
+      "login",
+    );
+    const built = projectSections([meute], assignments, profiles, "home", true);
+    // The unfiltered Home tree already lists all three, Work workspace included.
+    expect(built).toMatchObject([{ name: "Multiple profiles", count: 3 }]);
+    const out = filterSections(built, keep);
+    expect(out).toMatchObject([{ name: "Multiple profiles", count: 1 }]);
+    expect(out[0].groups[0].items).toEqual([ref("2")]);
+    // Whatever the filter shows was already shown without it.
+    for (const item of out[0].groups[0].items) expect(built[0].groups[0].items).toContainEqual(item);
   });
   it("filterRefs preserves input order", () => {
     const refs = [ref("c"), ref("a"), ref("b")];
@@ -195,12 +226,22 @@ describe("nextCollapse", () => {
     expect(out.temporary).toBe(temp);
     expect([...nextCollapse(false, saved, temp, "g:b").saved].sort()).toEqual(["g:a", "g:b"]);
   });
-  it("drops the temporary set on a text or chip change only", () => {
-    const temp = new Set(["g:a"]);
-    const same = { text: "x", active: "home" };
-    expect(temporaryAfterChange(temp, same, same)).toBe(temp);
-    expect(temporaryAfterChange(temp, same, { ...same, text: "xy" }).size).toBe(0);
-    expect(temporaryAfterChange(temp, same, { ...same, active: "work" }).size).toBe(0);
+  it("routes a header tap to one set only", () => {
+    const tmp = headerAction(true, saved, new Set(), "p:x");
+    expect(tmp).toEqual({ kind: "temporary", set: new Set(["p:x"]) });
+    expect(headerAction(false, saved, new Set(["p:y"]), "g:a")).toEqual({ kind: "saved", collapsed: [] });
+  });
+  it("discards, not just hides, temporary collapses after a text or chip change", () => {
+    const first = { set: new Set(["g:a"]), context: { text: "login", active: "home" } };
+    expect(reconcileTemporary(first, { text: "login", active: "home" })).toBe(first);
+    const typed = reconcileTemporary(first, { text: "loginx", active: "home" });
+    expect(typed.set.size).toBe(0);
+    // Backspacing to the old text must not bring the old collapse back.
+    expect(reconcileTemporary(typed, { text: "login", active: "home" }).set.size).toBe(0);
+    const cleared = reconcileTemporary(first, { text: "", active: "home" });
+    expect(reconcileTemporary(cleared, { text: "login", active: "home" }).set.size).toBe(0);
+    const chip = reconcileTemporary(first, { text: "login", active: "work" });
+    expect(reconcileTemporary(chip, { text: "login", active: "home" }).set.size).toBe(0);
   });
 });
 
@@ -234,7 +275,87 @@ describe("row reset and operation errors", () => {
     expect(shouldResetRows("a", "")).toBe(true);
     expect(shouldResetRows("a", "a")).toBe(false);
   });
-  it("reports a partial assign failure outside the row and keeps the added label", async () => {
+});
+
+describe("limitFilterText", () => {
+  it("keeps 100 characters and does not split a surrogate pair", () => {
+    expect(limitFilterText("a".repeat(150))).toBe("a".repeat(100));
+    const emoji = "a".repeat(99) + "\u{1F600}" + "b";
+    expect(limitFilterText(emoji)).toBe("a".repeat(99) + "\u{1F600}");
+    expect(limitFilterText("a".repeat(99) + "\ud83d")).toBe("a".repeat(99));
+  });
+});
+
+describe("announcementSignature", () => {
+  it("changes with the count or the empty state, not with the echoed text", () => {
+    expect(announcementSignature(false, 3, "none")).toBeNull();
+    expect(announcementSignature(true, 3, "none")).toBe(announcementSignature(true, 3, "none"));
+    expect(announcementSignature(true, 3, "none")).not.toBe(announcementSignature(true, 2, "none"));
+    expect(announcementSignature(true, 0, "filtered")).not.toBe(announcementSignature(true, 0, "initial"));
+  });
+});
+
+describe("guarded row operations", () => {
+  const deferred = () => {
+    let resolve!: () => void;
+    let reject!: (cause: unknown) => void;
+    const promise = new Promise<void>((ok, no) => {
+      resolve = ok;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  };
+  const harness = () => {
+    const state = { inFlight: new Set<string>(), error: null as string | null, changes: 0 };
+    const run = (key: string, workspaceLabel: string, action: string, work: () => Promise<unknown>) =>
+      runGuarded({
+        inFlight: state.inFlight,
+        key,
+        workspaceLabel,
+        action,
+        run: work,
+        onStart: () => {
+          state.error = null;
+        },
+        onError: (message) => {
+          state.error = message;
+        },
+        onChange: () => {
+          state.changes += 1;
+        },
+      });
+    return { state, run };
+  };
+
+  it("ignores a second operation on the same workspace while the first runs", async () => {
+    const { state, run } = harness();
+    const labels: string[] = [];
+    const handle = {
+      async setLabel(label: string, options: { assigned: boolean }) {
+        labels.push(`${options.assigned ? "+" : "-"}${label}`);
+      },
+    };
+    const gate = deferred();
+    const first = run("alto/1", "login-fix", "move", async () => {
+      await gate.promise;
+      await assignProfile(handle, ["profile:home"], "work");
+    });
+    // The row was filtered out and came back; its local state is gone, the view's is not.
+    expect(state.inFlight.has("alto/1")).toBe(true);
+    const second = await run("alto/1", "login-fix", "move", () => assignProfile(handle, ["profile:home"], "personal"));
+    expect(second).toBe(false);
+    expect(labels).toEqual([]);
+    gate.resolve();
+    expect(await first).toBe(true);
+    expect(labels).toEqual(["+profile:work", "-profile:home"]);
+    expect(state.inFlight.size).toBe(0);
+    // Another workspace is never blocked, and the first one is free again.
+    expect(await run("alto/2", "other", "pin", async () => {})).toBe(true);
+    expect(await run("alto/1", "login-fix", "move", async () => {})).toBe(true);
+  });
+
+  it("reports a partial assign failure with the workspace named, without a rollback", async () => {
+    const { state, run } = harness();
     const calls: string[] = [];
     const handle = {
       async setLabel(label: string, options: { assigned: boolean }) {
@@ -242,14 +363,33 @@ describe("row reset and operation errors", () => {
         if (!options.assigned) throw new Error("remove failed");
       },
     };
-    const reported: Array<string | null> = [];
-    await expect(assignProfile(handle, ["profile:home"], "work")).rejects.toThrow("remove failed");
-    expect(calls[0]).toMatch(/^\+/);
-    await assignProfile(handle, ["profile:home"], "work").catch((cause) =>
-      reportOperationError((message) => reported.push(message), cause),
-    );
-    expect(reported).toEqual(["remove failed"]);
-    reportOperationError((message) => reported.push(message), "plain");
-    expect(reported.at(-1)).toBe("plain");
+    const ok = await run("alto/1", "login-fix", "move", () => assignProfile(handle, ["profile:home"], "work"));
+    expect(ok).toBe(false);
+    expect(calls).toEqual(["+profile:work", "-profile:home"]);
+    expect(state.error).toBe("Could not move login-fix: remove failed");
+    expect(state.inFlight.size).toBe(0);
+  });
+
+  it("clears the error when the next operation starts, but not when one is refused", async () => {
+    const { state, run } = harness();
+    await run("alto/1", "login-fix", "archive", async () => {
+      throw new Error("denied");
+    });
+    expect(state.error).toBe("Could not archive login-fix: denied");
+    const gate = deferred();
+    const pending = run("alto/2", "other", "pin", () => gate.promise);
+    expect(state.error).toBeNull();
+    await run("alto/2", "other", "pin", async () => {
+      throw new Error("never runs");
+    });
+    gate.reject(new Error("later"));
+    await pending;
+    expect(state.error).toBe("Could not pin other: later");
+    await run("alto/1", "login-fix", "unpin", async () => {});
+    expect(state.error).toBeNull();
+  });
+
+  it("describes a non-Error cause", () => {
+    expect(describeOperationError("pin", "x", "plain")).toBe("Could not pin x: plain");
   });
 });
