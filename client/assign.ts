@@ -1,6 +1,35 @@
 import { lock, profileStatus, removalEpoch } from "./assign-lock";
 import { assignmentPlan } from "../shared/profiles";
 
+const pendingAssignments = new Map<string, number>();
+const importingHosts = new Set<string>();
+
+/** Prevent an import from reviving membership while a local label write is still pending. */
+export async function saveImportedProfiles<T>(hostId: string, save: () => Promise<T>): Promise<T> {
+  if (pendingAssignments.has(hostId) || importingHosts.has(hostId)) {
+    throw new Error("Wait for the current profile operation to finish, then check the import again.");
+  }
+  importingHosts.add(hostId);
+  try {
+    return await save();
+  } finally {
+    importingHosts.delete(hostId);
+  }
+}
+
+export async function withProfileAssignment<T>(hostId: string, assign: () => Promise<T>): Promise<T> {
+  if (importingHosts.has(hostId)) throw new Error("Wait for profile import to finish.");
+  pendingAssignments.set(hostId, (pendingAssignments.get(hostId) ?? 0) + 1);
+  try {
+    return await assign();
+  } finally {
+    const remaining = pendingAssignments.get(hostId)! - 1;
+    if (remaining === 0) pendingAssignments.delete(hostId);
+    else pendingAssignments.set(hostId, remaining);
+  }
+}
+
+
 type WorkspaceHandle = {
   setLabel(label: string, options: { assigned: boolean }): Promise<unknown>;
   refresh?(): Promise<{ labels?: readonly string[] } | null>;
@@ -33,7 +62,7 @@ export function assignProfileQueued(
   if (next !== null && profileStatus(hostId, next) === "removed") {
     return Promise.reject(new Error("This profile was removed; nothing was changed."));
   }
-  return lock(hostId, key, async () => {
+  return withProfileAssignment(hostId, () => lock(hostId, key, async () => {
     let live = labels;
     if (handle.refresh) {
       // A failed or empty read stops the edit: the labels the caller saw may predate a run that
@@ -52,7 +81,7 @@ export function assignProfileQueued(
       throw new Error("This profile was removed; nothing was changed.");
     }
     await assignProfile(handle, live, next);
-  });
+  }));
 }
 
 
@@ -61,11 +90,30 @@ export function assignProfileQueued(
  * labels, so cleanup after a profile removal cannot interleave with a write in progress.
  */
 export function removeLabelQueued(hostId: string, key: string, handle: WorkspaceHandle, label: string): Promise<void> {
-  return lock(hostId, key, async () => {
+  return withProfileAssignment(hostId, () => lock(hostId, key, async () => {
     if (handle.refresh) {
       const fresh = await handle.refresh();
       if (!fresh || !(fresh.labels ?? []).includes(label)) return;
     }
     await handle.setLabel(label, { assigned: false });
-  });
+  }));
+}
+
+const inFlightAssignments = new Set<string>();
+
+/** Shares the assignment guard across the Profiles screen and every sidebar instance. */
+export async function assignWorkspace(
+  reference: { hostId: string; key: string },
+  handle: WorkspaceHandle,
+  labels: readonly string[],
+  next: string | null,
+): Promise<void> {
+  const key = JSON.stringify([reference.hostId, reference.key]);
+  if (inFlightAssignments.has(key)) throw new Error("A profile assignment is already in progress.");
+  inFlightAssignments.add(key);
+  try {
+    await assignProfileQueued(reference.hostId, reference.key, handle, labels, next);
+  } finally {
+    inFlightAssignments.delete(key);
+  }
 }

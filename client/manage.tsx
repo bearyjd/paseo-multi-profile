@@ -6,19 +6,32 @@ import {
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { assignProfileQueued, removeLabelQueued } from "./assign";
+import { useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { assignWorkspace, removeLabelQueued, saveImportedProfiles } from "./assign";
 import { beginRemoval, getHostState, isProfileBusy, subscribe } from "./assign-lock";
 import { carriersOf, labelsOnHost, onHost } from "./bulk-assign";
 import { ResultCard, SelectBar, SelectHeader, SelectRows, useBulkAssign } from "./bulk-assign-ui";
+import { copyText } from "@getpaseo/plugin/client/ui";
+import { ProfileIoCard } from "./profile-io";
+import { editedProfile } from "./profile-edit";
+import {
+  ApplyController,
+  CopyQueue,
+  EDITOR_REMOVED_MESSAGE,
+  editBlocked,
+  initialProfileIoState,
+  listChangeAction,
+  profileIoReducer,
+  resolveEditing,
+  unavailableNotes,
+} from "./profile-io-state";
 import { removalMessage } from "./project-sections";
-import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { AccessibilityInfo, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   type Profile,
   MAX_RECENT_WORKSPACES,
   recentSettings,
   formatEnv,
-  parseEnv,
   profileIdsInUse,
   profileLabel,
   profileOfKnown,
@@ -87,7 +100,7 @@ function AssignRow({
   async function assign(next: string | null) {
     setError(null);
     try {
-      await assignProfileQueued(reference.hostId, reference.key, paseo.workspaces.ref(reference), labels, next);
+      await assignWorkspace(reference, paseo.workspaces.ref(reference), labels, next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -153,6 +166,21 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   const [envText, setEnvText] = useState("");
   const [providers, setProviders] = useState("");
   const [addMessage, setAddMessage] = useState<string | null>(null);
+  // Draft state of the Back up and move profiles card. It lives here, above the loading and error
+  // returns below, because those returns unmount every child and would lose a pasted text.
+  const [io, dispatchIo] = useReducer(profileIoReducer, initialProfileIoState);
+  const ioWrites = useRef<{ save(next: Profile[], revision: string): Promise<boolean>; reload(): Promise<void> } | null>(null);
+  // Counts removals still clearing labels; an import waits for all of them.
+  const [removals, setRemovals] = useState(0);
+  const removing = removals > 0;
+  // The clipboard queue lives with the screen: the card unmounts on a settings error.
+  const copies = useRef<CopyQueue | null>(null);
+  copies.current ??= new CopyQueue(copyText);
+  const ioController = useRef<ApplyController | null>(null);
+  ioController.current ??= new ApplyController({
+    save: (next, revision) => ioWrites.current!.save(next, revision),
+    reload: () => ioWrites.current!.reload(),
+  });
   /** The profile as it was when the editor opened, to notice another client changing it. */
   const editBase = useRef<Profile | null>(null);
   const [drag, setDrag] = useState<{ id: string; dy: number } | null>(null);
@@ -166,14 +194,41 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
     if (removedTick > 0) messageRef.current?.focus?.();
   }, [removedTick]);
   const focusProps = { onFocus: () => setTyping(true), onBlur: () => setTyping(false) };
-  // Another device removed the profile being edited: the editor is gone and its inputs never report a blur.
-  const editedGone = editing !== null && state.status === "ready" && !state.values.profiles.some((profile) => profile.id === editing);
+  // The settings revision identifies the stored list, so no render has to serialize it.
+  const profilesKey = state.status === "ready" ? state.revision : null;
+  const previousKey = useRef(profilesKey);
   useEffect(() => {
-    if (editedGone) {
+    // Any change underneath, including a reload that passes through loading, cancels a confirmation.
+    const change = listChangeAction(previousKey.current, profilesKey);
+    if (change) dispatchIo(change);
+    previousKey.current = profilesKey;
+  }, [profilesKey]);
+  useEffect(() => {
+    // Sent from here, not from the card: the card unmounts when the settings become unreadable, and
+    // a repeated Check must be heard again. Android already announces the card's live regions.
+    if (io.announcement && Platform.OS !== "android") {
+      void AccessibilityInfo.announceForAccessibility(io.announcement.text);
+    }
+  }, [io.announcement]);
+  const profileIds = state.status === "ready" ? state.values.profiles.map((profile) => profile.id) : null;
+  useEffect(() => {
+    // The profile being edited was removed here or on another device: leave the editor.
+    if (profileIds && resolveEditing(editing, profileIds) === null && editing !== null) {
       setEditing(null);
       setTyping(false);
+      setAddMessage(EDITOR_REMOVED_MESSAGE);
     }
-  }, [editedGone]);
+  }, [editing, profilesKey]);
+  useEffect(() => {
+    if (editing !== null) dispatchIo({ type: "editorOpened" });
+  }, [editing]);
+  // Label revival is a per-host matter: only workspaces on this host can carry a label back.
+  const hostLabelGroups = useWorkspaces({ where: onHost(host.id), groupBy: (workspace) => workspace.labels });
+  const inUse = useMemo(
+    () => profileIdsInUse([hostLabelGroups.map((group) => String(group.key))]),
+    [hostLabelGroups],
+  );
+
   const bulk = useBulkAssign(state.status === "ready" ? state.values.profiles : null, host.id);
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
   // One group per label in use; used to avoid reusing the id of a removed profile. Profile ids
@@ -214,16 +269,34 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   if (state.status === "loading") return <Text style={styles.muted}>Loading…</Text>;
   if (state.status !== "ready") {
     return (
-      <View style={styles.body}>
+      <ScrollView contentContainerStyle={styles.body} style={styles.screen}>
         <Text style={styles.h}>Profile settings are unreadable</Text>
+        {unavailableNotes(io, state.status).map((note) => (
+          <Text key={note} accessibilityRole="alert" style={styles.danger}>
+            {note}
+          </Text>
+        ))}
+        {state.status === "error" ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void state.reload().catch(() => undefined)}
+            style={[styles.button, { minHeight: 44, justifyContent: "center" as const }]}
+          >
+            <Text style={styles.buttonText}>Try again</Text>
+          </Pressable>
+        ) : null}
         <Pressable accessibilityRole="button" onPress={() => void state.reset()} style={styles.button}>
           <Text style={styles.buttonText}>Reset to defaults</Text>
         </Pressable>
-      </View>
+      </ScrollView>
     );
   }
 
   const profiles = state.values.profiles;
+  ioWrites.current = {
+    save: (next, revision) => saveImportedProfiles(host.id, () => state.save({ profiles: next }, revision)),
+    reload: () => state.reload(),
+  };
   const recentLimitValue = Number(recentLimit);
   const validRecentLimit =
     /^\d+$/.test(recentLimit) &&
@@ -318,20 +391,26 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   async function remove(id: string) {
     const endRemoval = beginRemoval(host.id, id);
     if (!endRemoval) return;
+    setRemovals((count) => count + 1);
     try {
-      if (!(await save(profiles.filter((profile) => profile.id !== id)))) return;
-      const carriers = carriersOf(labelGroupsRef.current, host.id, profileLabel(id));
-      const results = await Promise.allSettled(
-        carriers.map((reference) =>
-          removeLabelQueued(host.id, reference.key, paseo.workspaces.ref(reference), profileLabel(id)),
-        ),
-      );
-      const failed = results.filter((result) => result.status === "rejected").length;
-      setAddMessage(removalMessage(carriers.length, failed));
-      setRemovedTick((tick) => tick + 1);
+      await removeProfile(id);
     } finally {
       endRemoval();
+      setRemovals((count) => count - 1);
     }
+  }
+
+  async function removeProfile(id: string) {
+    if (!(await save(profiles.filter((profile) => profile.id !== id)))) return;
+    const carriers = carriersOf(labelGroupsRef.current, host.id, profileLabel(id));
+    const results = await Promise.allSettled(
+      carriers.map((reference) =>
+        removeLabelQueued(host.id, reference.key, paseo.workspaces.ref(reference), profileLabel(id)),
+      ),
+    );
+    const failed = results.filter((result) => result.status === "rejected").length;
+    setAddMessage(removalMessage(carriers.length, failed));
+    setRemovedTick((tick) => tick + 1);
   }
 
   /** Closing the editor unmounts its inputs, which may not report a blur (a native button press keeps the keyboard up). */
@@ -341,6 +420,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   }
 
   function startEdit(profile: Profile) {
+    if (editBlocked(io)) return;
     editBase.current = profile;
     setEditing(profile.id);
     setEditName(profile.name);
@@ -349,19 +429,15 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   }
 
   async function commitEdit(id: string) {
-    const trimmedName = editName.trim();
-    if (!trimmedName) {
+    const live = profiles.find((profile) => profile.id === id);
+    const edited = live ? editedProfile(live, { name: editName, envText, providers }) : null;
+    if (live && !edited) {
       setAddMessage("A profile needs a name.");
       return;
     }
-    const envProviders = providers
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    const live = profiles.find((profile) => profile.id === id);
-    if (!live) {
-      setAddMessage("This profile was removed on another device.");
-      stopEditing();
+    if (!live || !edited) {
+      setAddMessage(EDITOR_REMOVED_MESSAGE);
+      setEditing(null);
       return;
     }
     // Keep the draft and refuse to overwrite an edit made elsewhere since it was opened.
@@ -370,13 +446,10 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
       setAddMessage("This profile changed on another device. Review the draft and save again.");
       return;
     }
-    const ok = await save(
-      profiles.map((profile) =>
-        profile.id === id
-          ? { ...profile, name: trimmedName, env: parseEnv(envText), envProviders }
-          : profile,
-      ),
-    );
+    const { name, env, envProviders } = edited;
+    const ok = await save(profiles.map((profile) =>
+      profile.id === id ? { ...profile, name, env, envProviders } : profile,
+    ));
     if (ok) stopEditing();
   }
 
@@ -549,7 +622,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
             </View>
           ) : (
             <View style={{ flexDirection: "row", gap: 16 }}>
-              <Pressable accessibilityRole="button" onPress={() => startEdit(profile)}>
+              <Pressable accessibilityRole="button" disabled={editBlocked(io)} onPress={() => startEdit(profile)}>
                 <Text style={styles.link}>Edit</Text>
               </Pressable>
               {isProfileBusy(bulk.hostId, profile.id) ? (
@@ -584,6 +657,19 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
         ) : null}
         {state.saveError ? <Text style={styles.danger}>{String(state.saveError)}</Text> : null}
       </View>
+      <ProfileIoCard
+        profiles={profiles}
+        theme={theme}
+        layout={layout}
+        io={io}
+        dispatch={dispatchIo}
+        controller={ioController.current}
+        inUse={inUse}
+        copies={copies.current}
+        removing={removing}
+        editing={resolveEditing(editing, profiles.map((profile) => profile.id)) !== null}
+        revision={state.revision}
+      />
       <Text style={[styles.h, { marginTop: 8 }]}>Assign workspaces</Text>
       <Text style={styles.muted}>
         {bulk.selectMode

@@ -44,6 +44,7 @@ import {
   subscribe,
   withdrawProfiles,
 } from "./assign-lock";
+import { withProfileAssignment } from "./assign";
 import { type Profile, profileLabelsOf } from "../shared/profiles";
 
 type Theme = PluginScreenProps["theme"];
@@ -178,7 +179,7 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     const total = items.length;
     let headline = "";
     toast.show(`Assigning ${total} workspaces…`);
-    const outcomes = await runBulkAssign({
+    const outcomes = await withProfileAssignment(hostId, () => runBulkAssign({
       hostId,
       items,
       target,
@@ -206,6 +207,9 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
       onProgress: (done) => {
         if (total > 20 && done === Math.floor(total / 2)) toast.show(`Assigning ${done} of ${total}…`);
       },
+    })).catch((cause: unknown) => {
+      toast.show(cause instanceof Error ? cause.message : String(cause));
+      return null;
     });
     if (!outcomes) return;
     toast.show(headline);

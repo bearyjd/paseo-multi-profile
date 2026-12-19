@@ -10,6 +10,7 @@ A [Paseo](https://paseo.sh) plugin that separates workspaces into profiles (for 
 - **New workspace field**: pick the profile at creation; it defaults to the one your device is viewing, and there is a "No profile" option.
 - **Move workspaces** between profiles, or archive them, from the sidebar view (right click or long press).
 - **Profiles screen**: add, rename, remove and reorder profiles, and assign workspaces from a list (works on phones). Select mode assigns many workspaces to one profile at once, checks each change against the host, and keeps failures selected for a retry. Home and Work exist by default.
+- **Back up and move profiles**: on the Profiles screen, Export copies your profiles as text and Import checks pasted text, then applies it as Merge or Replace in one save, or not at all. Environment values are left out of an export unless you switch them on (the text then holds them in plain text). Import asks first when it would overwrite or delete environment values. Workspace labels and device settings are not changed.
 - **Optional env separation**: per-profile environment variables (e.g. a separate API key) injected into agents opened in that profile's workspaces, optionally limited to listed providers. Changes apply the next time an agent session opens.
 - **Privacy**: the plugin sends nothing to any other service and downloads nothing.
 
@@ -33,12 +34,13 @@ To pin a stable version, add `--ref` with a release tag (see [Dev and pinning](#
 - **Unassigned and mixed projects**: projects with no assigned workspace appear under "Unassigned". A project whose workspaces are in several profiles appears whole under "Multiple profiles", and choosing one of those profiles shows the whole project.
 - **Recent**: the workspaces you opened most recently on this device. The number shown is the Recent limit, set on the Profiles screen.
 - **Pinned**: workspaces you pinned, using the pin button on a workspace row or in the workspace header.
+- **Filter**: the box under the chips narrows projects and workspaces by name (case-insensitive substring; a project name keeps all its workspaces). It applies on top of the selected profile, Recent and Pinned, expands what matches without changing your saved collapsed layout, and offers Clear filter when nothing matches.
 - **Removing a profile** reports how many workspaces had the label cleared.
 
 ## Per device versus per host
 
 - **Per host** (shared by every client of the daemon): the list of profiles, their names, icons and order, and their environment variables.
-- **Per device**: the selected profile, the show-unassigned flag, collapsed tree nodes, the Recent limit, and the visit history that Recent uses.
+- **Per device**: the selected profile, the show-unassigned flag, collapsed tree nodes, the Recent limit, and the visit history that Recent uses. The filter text is per device and session only (not stored).
 
 ## Screenshots
 
