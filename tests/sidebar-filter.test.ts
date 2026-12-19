@@ -4,6 +4,7 @@ import {
   shouldAnnounce,
   withOperationError,
   withoutOperationError,
+  NO_OPERATION_ERRORS,
   composeList,
   displayText,
   emptyKind,
@@ -310,7 +311,8 @@ describe("guarded row operations", () => {
     return { promise, resolve, reject };
   };
   const harness = () => {
-    const state = { inFlight: new Set<string>(), error: null as string | null, changes: 0 };
+    // Mirrors the view: a map of failures that starting any operation resets.
+    const state = { inFlight: new Set<string>(), errors: NO_OPERATION_ERRORS, changes: 0 };
     const run = (key: string, workspaceLabel: string, action: string, work: () => Promise<unknown>) =>
       runGuarded({
         inFlight: state.inFlight,
@@ -319,10 +321,10 @@ describe("guarded row operations", () => {
         action,
         run: work,
         onStart: () => {
-          state.error = null;
+          state.errors = NO_OPERATION_ERRORS;
         },
         onError: (message) => {
-          state.error = message;
+          state.errors = withOperationError(state.errors, key, message);
         },
         onChange: () => {
           state.changes += 1;
@@ -344,7 +346,7 @@ describe("guarded row operations", () => {
       await gate.promise;
       await assignProfile(handle, ["profile:home"], "work");
     });
-    // The row was filtered out and came back; its local state is gone, the view's is not.
+    // The guard is owned by the view, so it holds however the row is rendered meanwhile.
     expect(state.inFlight.has("alto/1")).toBe(true);
     const second = await run("alto/1", "login-fix", "move", () => assignProfile(handle, ["profile:home"], "personal"));
     expect(second).toBe(false);
@@ -370,27 +372,29 @@ describe("guarded row operations", () => {
     const ok = await run("alto/1", "login-fix", "move", () => assignProfile(handle, ["profile:home"], "work"));
     expect(ok).toBe(false);
     expect(calls).toEqual(["+profile:work", "-profile:home"]);
-    expect(state.error).toBe("Could not move login-fix: remove failed");
+    expect([...state.errors.values()]).toEqual(["Could not move login-fix: remove failed"]);
     expect(state.inFlight.size).toBe(0);
   });
 
-  it("clears the error when the next operation starts, but not when one is refused", async () => {
+  it("clears every error when the next operation starts, but not when one is refused", async () => {
     const { state, run } = harness();
-    await run("alto/1", "login-fix", "archive", async () => {
+    await run("alto/1", "login-fix", "move", async () => {
       throw new Error("denied");
     });
-    expect(state.error).toBe("Could not archive login-fix: denied");
+    expect([...state.errors.values()]).toEqual(["Could not move login-fix: denied"]);
     const gate = deferred();
+    // A different workspace starts: the first workspace's error goes too.
     const pending = run("alto/2", "other", "pin", () => gate.promise);
-    expect(state.error).toBeNull();
-    await run("alto/2", "other", "pin", async () => {
+    expect(state.errors.size).toBe(0);
+    const refused = await run("alto/2", "other", "pin", async () => {
       throw new Error("never runs");
     });
+    expect(refused).toBe(false);
     gate.reject(new Error("later"));
     await pending;
-    expect(state.error).toBe("Could not pin other: later");
+    expect([...state.errors.entries()]).toEqual([["alto/2", "Could not pin other: later"]]);
     await run("alto/1", "login-fix", "unpin", async () => {});
-    expect(state.error).toBeNull();
+    expect(state.errors.size).toBe(0);
   });
 
   it("describes a non-Error cause", () => {

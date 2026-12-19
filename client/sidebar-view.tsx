@@ -33,6 +33,7 @@ import {
   emptyMessage,
   filterRefs,
   filterSections,
+  NO_OPERATION_ERRORS,
   anyActive,
   filterSummary,
   headerAction,
@@ -171,7 +172,11 @@ function WorkspaceRow({
     const ok = await onRun("move", label, () =>
       assignProfile(paseo.workspaces.ref(reference), labels, next),
     );
-    if (ok && started === epoch.current) setOpen(false);
+    if (ok && started === epoch.current) {
+      setOpen(false);
+      // A move can leave the row mounted (Pinned), so it must not keep an armed archive.
+      setConfirmArchive(false);
+    }
   }
 
   async function archive() {
@@ -521,6 +526,16 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const activeState = useSettings(activeSettings);
   const history = useSettings(workspaceHistorySettings);
   const recentState = useSettings(recentSettings);
+  const [recentRetry, setRecentRetry] = useState(0);
+  useEffect(() => {
+    // A failed read is not retried by the host, so ask again until the saved limit is known.
+    if (recentState.status !== "error") return;
+    const timer = setTimeout(() => {
+      void recentState.reload();
+      setRecentRetry((count) => count + 1);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [recentState.status, recentRetry]);
   // Per device and per session: the filter text is component state and is never saved.
   const [text, setText] = useState("");
   const [resetToken, setResetToken] = useState(0);
@@ -529,7 +544,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     context: { text: "", active: "" },
   });
   // Per host session, one failure per workspace key, so concurrent failures all stay visible.
-  const [operationErrors, setOperationErrors] = useState<OperationErrors>(new Map());
+  const [operationErrors, setOperationErrors] = useState<OperationErrors>(NO_OPERATION_ERRORS);
   // Per workspace key, owned here so a move, pin or archive stays guarded after its row unmounts.
   const inFlight = useRef(new Set<string>());
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
@@ -754,7 +769,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
       workspaceLabel,
       action,
       run,
-      onStart: () => setOperationErrors((errors) => withoutOperationError(errors, key)),
+      onStart: () => setOperationErrors(NO_OPERATION_ERRORS),
       onError: (message) => setOperationErrors((errors) => withOperationError(errors, key, message)),
       onChange: () => setBusyKeys(new Set(inFlight.current)),
     });

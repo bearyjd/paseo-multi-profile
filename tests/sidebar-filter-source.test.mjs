@@ -64,7 +64,7 @@ describe("sidebar filter sources", () => {
     const rows = view.match(/<WorkspaceRow\b[\s\S]*?\/>/g) ?? [];
     expect(rows).toHaveLength(2);
     for (const row of rows) expect(row).toMatch(/busy=\{busyKeys\.has\(reference\.key\)\}[\s\S]*onRun=/);
-    expect(view).toContain("onStart: () => setOperationErrors((errors) => withoutOperationError(errors, key))");
+    expect(view).toContain("onStart: () => setOperationErrors(NO_OPERATION_ERRORS)");
     expect(view).toContain("withOperationError(errors, key, message)");
     expect(view).not.toMatch(/useState<string \| null>\(null\)[\s\S]{0,40}operationError\b/);
   });
@@ -79,6 +79,10 @@ describe("sidebar filter sources", () => {
     expect(view).toContain("typed={text}");
     expect(view).toContain("shouldAnnounce(spoken.current, signature)");
     expect(view).toContain("if (signature === null) spoken.current = null;");
+    // The announcement itself: iOS only, spoken 600 ms after the last change, cancelled by the next.
+    expect(view).toMatch(
+      /Platform\.OS !== "ios"\) return;\s*const timer = setTimeout\(\(\) => \{\s*spoken\.current = signature;\s*AccessibilityInfo\.announceForAccessibility\(latest\.current\);\s*\}, 600\);\s*return \(\) => clearTimeout\(timer\);/,
+    );
   });
 
   it("passes the reset token to both row render paths and the project header", () => {
@@ -92,7 +96,7 @@ describe("sidebar filter sources", () => {
   it("ties a move or archive completion to the menu instance it started in", () => {
     const row = view.slice(view.indexOf("function WorkspaceRow"), view.indexOf("function ProjectHeader"));
     expect(row).toMatch(/epoch\.current \+= 1;\s*setOpen\(false\)/);
-    expect(row).toContain("if (ok && started === epoch.current) setOpen(false)");
+    expect(row).toMatch(/if \(ok && started === epoch\.current\) \{\s*setOpen\(false\);[^}]*setConfirmArchive\(false\);\s*\}/);
     expect(row).toContain("if (!ok && started === epoch.current) setConfirmArchive(false)");
     expect(row).not.toMatch(/setOpen\(\(value\)/);
   });
@@ -105,6 +109,14 @@ describe("sidebar filter sources", () => {
       const before = row.slice(Math.max(0, at - 160), at);
       expect(before).toMatch(/onRun\(/);
     }
+  });
+  it("retries a failed Recent settings read until the saved limit is known", () => {
+    expect(view).toMatch(
+      /if \(recentState\.status !== "error"\) return;\s*const timer = setTimeout\(\(\) => \{\s*void recentState\.reload\(\);\s*setRecentRetry\(\(count\) => count \+ 1\);\s*\}, 5000\);\s*return \(\) => clearTimeout\(timer\);\s*\}, \[recentState\.status, recentRetry\]\)/,
+    );
+  });
+  it("derives the rendered tree from the kept set", () => {
+    expect(view).toMatch(/const filteredSections = useMemo\(\s*\(\) => \(keep \? filterSections\(sections, keep\) : sections\),\s*\[sections, keep\],\s*\)/);
   });
   it("renders the filtered lists, never the unfiltered ones", () => {
     expect(view).toContain("composeList(recent, recentLimit(recentState), keep)");

@@ -247,13 +247,16 @@ export function announcementSignature(
 /** Outstanding failures, one per workspace key, so a second failure never hides the first. */
 export type OperationErrors = ReadonlyMap<string, string>;
 
+/** No failures. Starting any operation resets to this, as the next operation replaces the last report. */
+export const NO_OPERATION_ERRORS: OperationErrors = new Map();
+
 export function withOperationError(errors: OperationErrors, key: string, message: string): OperationErrors {
   const next = new Map(errors);
   next.set(key, message);
   return next;
 }
 
-/** Drops one workspace's failure (a new operation on it started, or it was dismissed). */
+/** Drops one workspace's failure (it was dismissed). */
 export function withoutOperationError(errors: OperationErrors, key: string): OperationErrors {
   if (!errors.has(key)) return errors;
   const next = new Map(errors);

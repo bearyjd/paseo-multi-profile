@@ -204,3 +204,12 @@ Findings from the design review and the decision on each.
 12. Low, `where: () => false` is not free: accepted (verified in SDK `query.js`: `snapshots.filter` calls the predicate per item). Claim corrected in section 3; responsiveness test 21b added with a cheaper fallback.
 
 Considered and rejected: none; every finding was confirmed against the code or the SDK source.
+
+### Code review of the branch (third pass)
+
+1. High, a successful move left `confirmArchive` armed on a row that stays mounted (Pinned): accepted. `assign` now disarms it with the menu close; source test.
+2. Medium, a failed Recent settings read never retried: accepted. The view reloads it every 5 seconds while its status is `error` (the host does not retry), the same pattern as the history reload; source test. `invalid` is not retried: it needs a reset, not a re-read, and the default limit note stays visible.
+3. Medium, starting an operation cleared only that workspace's error: accepted, as section 4 says the next operation clears the error. `onStart` now resets to `NO_OPERATION_ERRORS`; dismiss still clears one.
+4. Medium, the operation test used a single error string: accepted. The harness now uses the production map and the new test covers a failure on workspace A cleared by an operation on B. The "row came back" comment was dropped: no test renders rows, and the guard is view-level state.
+5. Medium, the rendering test checked fragments only: accepted in part. There is no renderer in this repo's tests, so a source test pins the `filteredSections` derivation from `keep`; `filterSections` behaviour is covered by the pure tests.
+6. Low, announcement not asserted: accepted; source test pins the iOS-only, 600 ms, cancelled `announceForAccessibility` call.
