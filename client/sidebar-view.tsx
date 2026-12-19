@@ -15,7 +15,34 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { projectSections } from "./project-sections";
 import { displayedHistory, mergeVisits, queueVisit, unsavedVisits } from "./visit-history";
 import { assignProfile } from "./assign";
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import {
+  MAX_FILTER_LENGTH,
+  composeList,
+  displayText,
+  emptyKind,
+  emptyMessage,
+  filterRefs,
+  filterSections,
+  filterSummary,
+  nextCollapse,
+  normalizeFilter,
+  recentLimit,
+  recentLimitNote,
+  reportOperationError,
+  shouldResetRows,
+  temporaryAfterChange,
+  workspaceMatches,
+} from "./sidebar-filter";
 import {
   ALL_PROFILES,
   PINNED_WORKSPACES,
@@ -23,7 +50,6 @@ import {
   UNASSIGNED,
   activeSettings,
   recentSettings,
-  DEFAULT_RECENT_LIMIT,
   resolveActive,
   profileOfKnown,
   profilesSettings,
@@ -89,20 +115,29 @@ function WorkspaceRow({
   props,
   indent = 0,
   showProject = true,
+  resetToken,
+  onError,
 }: {
   reference: WorkspaceRef;
   profiles: readonly Profile[];
   props: Props;
   indent?: number;
   showProject?: boolean;
+  /** Changes whenever the filter text changes; clears the menu and a pending archive. */
+  resetToken: number;
+  /** Failures are shown by the view, so they survive this row leaving the filtered list. */
+  onError(cause: unknown): void;
 }) {
   const { theme, navigation, active } = props;
   const workspace = useWorkspace(reference);
   const paseo = usePaseo();
   const [open, setOpen] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
+  useEffect(() => {
+    setOpen(false);
+    setConfirmArchive(false);
+  }, [resetToken]);
   if (!workspace) return null;
   const current = profileOfKnown(workspace.labels, new Set(profiles.map((profile) => profile.id)));
   const labels = workspace.labels;
@@ -118,12 +153,11 @@ function WorkspaceRow({
   const selected = active.workspace?.key === reference.key;
 
   async function assign(next: string | null) {
-    setError(null);
     try {
       await assignProfile(paseo.workspaces.ref(reference), labels, next);
       setOpen(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      onError(cause);
     }
   }
 
@@ -135,19 +169,18 @@ function WorkspaceRow({
     try {
       await paseo.workspaces.ref(reference).archive();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      onError(cause);
       setConfirmArchive(false);
     }
   }
 
   async function togglePin() {
     if (!workspace || pinning) return;
-    setError(null);
     setPinning(true);
     try {
       await paseo.workspaces.ref(reference).setPinned(workspace.pinnedAt === null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      onError(cause);
     } finally {
       setPinning(false);
     }
@@ -269,11 +302,6 @@ function WorkspaceRow({
             </Text>
           </Pressable>
         </View>
-      ) : null}
-      {error ? (
-        <Text style={{ color: theme.colors.statusDanger, ...detailText, paddingHorizontal: 12 }}>
-          {error}
-        </Text>
       ) : null}
     </View>
   );
@@ -445,12 +473,31 @@ function TreeHeader({
   );
 }
 
+/** VoiceOver has no live region, so the count is announced once typing pauses. */
+function FilterAnnouncer({ message }: { message: string | null }) {
+  useEffect(() => {
+    if (message === null || Platform.OS !== "ios") return;
+    const timer = setTimeout(() => AccessibilityInfo.announceForAccessibility(message), 600);
+    return () => clearTimeout(timer);
+  }, [message]);
+  return null;
+}
+
 export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const { theme } = props;
   const profileState = useSettings(profilesSettings);
   const activeState = useSettings(activeSettings);
   const history = useSettings(workspaceHistorySettings);
   const recentState = useSettings(recentSettings);
+  // Per device and per session: the filter text is component state and is never saved.
+  const [text, setText] = useState("");
+  const [resetToken, setResetToken] = useState(0);
+  const [temporary, setTemporary] = useState<{
+    set: ReadonlySet<string>;
+    context: { text: string; active: string };
+  }>({ set: new Set(), context: { text: "", active: "" } });
+  const [operationError, setOperationError] = useState<string | null>(null);
+  const inputRef = useRef<TextInput>(null);
   const flushing = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [flush, setFlush] = useState(0);
@@ -607,10 +654,30 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     groupBy: (workspace) => profileOfKnown(workspace.labels, knownProfileIds) ?? UNASSIGNED,
   });
   const everything = useWorkspaces();
+  const needle = normalizeFilter(text);
+  const matched = useWorkspaces({
+    where: (workspace) => needle !== null && workspaceMatches(needle, workspace),
+  });
+  const keep = useMemo(
+    () => (needle === null ? null : new Set(matched.map((item) => item.key))),
+    [needle, matched],
+  );
   const sections = useMemo(
     () => projectSections(groups, assignments, profiles, active, showUnassigned),
     [groups, assignments, profiles, active, showUnassigned],
   );
+
+  const filteredSections = useMemo(
+    () => (keep ? filterSections(sections, keep) : sections),
+    [sections, keep],
+  );
+  // The Active badge is project-wide, so it reads the unfiltered workspaces of a project.
+  const unfilteredItems = useMemo(
+    () => new Map(groups.map((group) => [group.key, group.items])),
+    [groups],
+  );
+  const filtering = needle !== null;
+  const shownText = displayText(text);
 
   if (profileState.status !== "ready" || activeState.status !== "ready") {
     return (
@@ -624,23 +691,52 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
 
   const choose = (next: string) =>
     void activeState.save({ ...activeState.values, active: next }, activeState.revision);
-  const toggle = (key: string) => {
-    const next = new Set(collapsed);
-    if (!next.delete(key)) next.add(key);
-    void activeState.save({ ...activeState.values, collapsed: [...next] }, activeState.revision);
+  const context = { text, active };
+  const filterCollapsed = temporaryAfterChange(temporary.set, temporary.context, context);
+  const onHeader = (key: string) => {
+    const next = nextCollapse(filtering, collapsed, filterCollapsed, key);
+    if (filtering) {
+      setTemporary({ set: next.temporary, context });
+      return;
+    }
+    void activeState.save({ ...activeState.values, collapsed: [...next.saved] }, activeState.revision);
   };
+  const isOpen = (key: string) => !(filtering ? filterCollapsed : collapsed).has(key);
+  const changeText = (next: string) => {
+    const limited = next.slice(0, MAX_FILTER_LENGTH);
+    if (shouldResetRows(text, limited)) setResetToken((count) => count + 1);
+    setText(limited);
+  };
+  const clearFilter = () => {
+    changeText("");
+    inputRef.current?.focus();
+  };
+  const reportError = (cause: unknown) => reportOperationError(setOperationError, cause);
 
-  const workspaceList =
+  const unfilteredList =
     active === RECENT_WORKSPACES
-      ? recent.slice(0, recentState.status === "ready" ? recentState.values.limit : DEFAULT_RECENT_LIMIT)
+      ? recent.slice(0, recentLimit(recentState))
       : active === PINNED_WORKSPACES
         ? pinned
         : null;
-  const shown = workspaceList?.length ?? sections.reduce((sum, section) => sum + section.count, 0);
+  const workspaceList =
+    active === RECENT_WORKSPACES
+      ? composeList(recent, recentLimit(recentState), keep)
+      : active === PINNED_WORKSPACES
+        ? keep
+          ? filterRefs(pinned, keep)
+          : pinned
+        : null;
+  const shown = workspaceList?.length ?? filteredSections.reduce((sum, section) => sum + section.count, 0);
+  const unfilteredShown =
+    unfilteredList?.length ?? sections.reduce((sum, section) => sum + section.count, 0);
+  const empty = emptyKind(unfilteredShown, shown, needle);
   const hidden = Math.max(0, everything.length - groups.reduce((sum, group) => sum + group.items.length, 0));
 
+  const footer = filterSummary(shown, filtering ? shownText : null, hidden);
+  const muted = { color: theme.colors.foregroundMuted, ...detailText };
   return (
-    <ScrollView>
+    <ScrollView keyboardShouldPersistTaps="handled">
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 12 }}>
         <Chip label="All" selected={active === ALL_PROFILES} onPress={() => choose(ALL_PROFILES)} theme={theme} />
         <Chip label="Recent" selected={active === RECENT_WORKSPACES} onPress={() => choose(RECENT_WORKSPACES)} theme={theme} />
@@ -655,17 +751,95 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           />
         ))}
       </View>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          minHeight: 44,
+          marginHorizontal: 12,
+          paddingLeft: 10,
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+        }}
+      >
+        <TextInput
+          ref={inputRef}
+          value={text}
+          onChangeText={changeText}
+          placeholder="Filter workspaces"
+          placeholderTextColor={theme.colors.foregroundMuted}
+          accessibilityLabel="Filter workspaces"
+          role="searchbox"
+          returnKeyType="search"
+          blurOnSubmit
+          maxLength={MAX_FILTER_LENGTH}
+          autoCorrect={false}
+          autoCapitalize="none"
+          spellCheck={false}
+          onKeyPress={(event) => {
+            if (event.nativeEvent.key === "Escape") clearFilter();
+          }}
+          style={{ flex: 1, minHeight: 44, fontSize: 16, color: theme.colors.foreground }}
+        />
+        {text !== "" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Clear filter"
+            onPress={clearFilter}
+            style={{ alignItems: "center", justifyContent: "center", minWidth: 32, minHeight: 32 }}
+          >
+            <Icon name="X" size={16} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
+      </View>
+      {recentLimitNote(active, needle, recentState) ? (
+        <Text style={{ ...muted, paddingHorizontal: 12, paddingTop: 4 }}>
+          Recent limit unavailable, showing the default.
+        </Text>
+      ) : null}
+      {operationError ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss error"
+          onPress={() => setOperationError(null)}
+        >
+          <Text style={{ color: theme.colors.statusDanger, ...detailText, padding: 12 }}>
+            {operationError} (tap to dismiss)
+          </Text>
+        </Pressable>
+      ) : null}
       {workspaceList?.map((reference) => (
-        <WorkspaceRow key={reference.key} reference={reference} profiles={profiles} props={props} />
+        <WorkspaceRow
+          key={reference.key}
+          reference={reference}
+          profiles={profiles}
+          props={props}
+          resetToken={resetToken}
+          onError={reportError}
+        />
       ))}
-      {workspaceList?.length === 0 ? (
-        <Text style={{ color: theme.colors.foregroundMuted, ...detailText, padding: 12 }}>
+      {empty === "initial" && workspaceList ? (
+        <Text style={{ ...muted, padding: 12 }}>
           {active === RECENT_WORKSPACES ? "No recent workspaces yet." : "No pinned workspaces yet."}
         </Text>
       ) : null}
-      {sections.map((section) => {
+      {empty === "filtered" ? (
+        <View style={{ padding: 12, gap: 6 }}>
+          <Text style={muted}>{emptyMessage(shownText)}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Clear filter"
+            onPress={clearFilter}
+            style={{ alignSelf: "flex-start", paddingVertical: 4 }}
+          >
+            <Text style={{ color: theme.colors.accent, ...detailText }}>Clear filter</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {filteredSections.map((section) => {
         const sectionKey = `p:${section.id}`;
-        const open = !collapsed.has(sectionKey);
+        const open = isOpen(sectionKey);
         return (
           <View key={section.id} style={{ paddingBottom: 6 }}>
             <TreeHeader
@@ -673,26 +847,27 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
               count={section.count}
               depth={0}
               open={open}
-              onToggle={() => toggle(sectionKey)}
+              onToggle={() => onHeader(sectionKey)}
               theme={theme}
             />
             {open
               ? section.groups.map((group) => {
                   const bucket = group.key;
                   const groupKey = `g:${section.id}:${bucket}`;
-                  const groupOpen = !collapsed.has(groupKey);
+                  const groupOpen = isOpen(groupKey);
+                  const wholeProject = unfilteredItems.get(group.key) ?? group.items;
                   return (
                     <View key={group.key}>
                       <ProjectHeader
                         first={group.items[0]}
                         label={group.title ?? bucket}
                         count={group.items.length}
-                        hasActiveSubagents={group.items.some((workspace) =>
+                        hasActiveSubagents={wholeProject.some((workspace) =>
                           workspacesWithActiveSubagents.has(workspace.key) ||
                           reportedSubagentWorkspaceKeys.has(workspace.key),
                         )}
                         open={groupOpen}
-                        onToggle={() => toggle(groupKey)}
+                        onToggle={() => onHeader(groupKey)}
                         props={props}
                       />
                       {groupOpen
@@ -704,6 +879,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
                               props={props}
                               indent={24}
                               showProject={false}
+                              resetToken={resetToken}
+                              onError={reportError}
                             />
                           ))
                         : null}
@@ -714,10 +891,10 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           </View>
         );
       })}
-      <Text style={{ color: theme.colors.foregroundMuted, ...detailText, padding: 12 }}>
-        {shown} workspace{shown === 1 ? "" : "s"} shown
-        {hidden > 0 ? `, ${hidden} background workspace${hidden === 1 ? "" : "s"} hidden` : ""}
+      <Text accessibilityLiveRegion="polite" role="status" style={{ ...muted, padding: 12 }}>
+        {footer}
       </Text>
+      <FilterAnnouncer message={filtering ? footer : null} />
     </ScrollView>
   );
 }
