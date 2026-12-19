@@ -120,7 +120,7 @@ function WorkspaceRow({
   async function assign(next: string | null) {
     setError(null);
     try {
-      await assignProfile(paseo.workspaces.ref(reference), labels, next);
+      await assignProfile(reference.hostId, paseo.workspaces.ref(reference), labels, next);
       setOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

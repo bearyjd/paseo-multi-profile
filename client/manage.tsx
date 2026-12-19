@@ -7,7 +7,7 @@ import {
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { assignProfile } from "./assign";
+import { assignProfile, saveImportedProfiles } from "./assign";
 import { copyText } from "@getpaseo/plugin/client/ui";
 import { ProfileIoCard } from "./profile-io";
 import { editedProfile } from "./profile-edit";
@@ -95,7 +95,7 @@ function AssignRow({
   async function assign(next: string | null) {
     setError(null);
     try {
-      await assignProfile(paseo.workspaces.ref(reference), labels, next);
+      await assignProfile(reference.hostId, paseo.workspaces.ref(reference), labels, next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -270,7 +270,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
 
   const profiles = state.values.profiles;
   ioWrites.current = {
-    save: (next, revision) => state.save({ profiles: next }, revision),
+    save: (next, revision) => saveImportedProfiles(host.id, () => state.save({ profiles: next }, revision)),
     reload: () => state.reload(),
   };
   const recentLimitValue = Number(recentLimit);
@@ -408,7 +408,10 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
       setAddMessage("This profile changed on another device. Review the draft and save again.");
       return;
     }
-    const ok = await save(profiles.map((profile) => (profile.id === id ? edited : profile)));
+    const { name, env, envProviders } = edited;
+    const ok = await save(profiles.map((profile) =>
+      profile.id === id ? { ...profile, name, env, envProviders } : profile,
+    ));
     if (ok) setEditing(null);
   }
 

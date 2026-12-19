@@ -51,6 +51,12 @@ describe("profile import and export source checks", () => {
     );
   });
 
+  it("clears the submitted text when the actual apply succeeds", () => {
+    expect(read("client/profile-io.tsx")).toMatch(
+      /if \(outcome\.status === "saved"\) \{\s*dispatch\(\{ type: "applySucceeded", submitted, message: importedSummary\(okPlan, mode\) \}\)/,
+    );
+  });
+
   it("the confirmation buttons are wired to the controller and to cancel", () => {
     const card = read("client/profile-io.tsx");
     // Apply asks first when there is a confirmation text, else applies.
@@ -64,7 +70,7 @@ describe("profile import and export source checks", () => {
     const screen = read("client/manage.tsx");
     const card = read("client/profile-io.tsx");
     expect(screen).toMatch(/const removing = removals > 0/);
-    expect(screen).toMatch(/setRemovals\(\(count\) => count \+ 1\)[\s\S]*?finally \{\s*setRemovals\(\(count\) => count - 1\)/);
+    expect(screen).toMatch(/setRemovals\(\(count\) => count \+ 1\)\s*;\s*try \{\s*await removeProfile\(id\);\s*\} finally \{\s*setRemovals\(\(count\) => count - 1\)/);
     expect(screen).toMatch(/<ScrollView contentContainerStyle=\{styles\.body\}[^>]*>\s*<Text style=\{styles\.h\}>Profile settings are unreadable/);
     expect(card).toMatch(/\(editing \|\| removing\) && blocked \? <Text style=\{muted\}>\{blocked\}<\/Text>/);
     // Try again has the same 44 point target as the other buttons; label revival looks at this host only.

@@ -360,7 +360,7 @@ export function ProfileIoCard({
         </View>
       ) : null}
       {plan && !plan.ok ? (
-        <Text key={io.announcement?.seq} accessibilityRole="alert" accessibilityLiveRegion="polite" style={danger}>
+        <Text key={io.announcement?.seq} accessibilityRole="alert" accessibilityLiveRegion="assertive" style={danger}>
           {plan.message}
         </Text>
       ) : null}
