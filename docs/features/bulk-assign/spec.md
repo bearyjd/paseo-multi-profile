@@ -309,3 +309,17 @@ All 11 findings were checked against the code and were real; none was rejected. 
 - Focus on profile removal: **Fixed.** An effect moves focus to the summary when a profile disappears from the list in select mode (not while running or confirming). The effect itself has no automated test (no render harness); `profileDisappeared` is tested.
 - 44pt targets and width: **Fixed in styles, manual check only.** Chips get `minWidth: 44`, the summary row wraps and the summary may shrink. No automated test exists for layout; added to the manual checklist (narrow phone, large text).
 - Wiring tests were pure helpers: **Partly accepted.** The result-to-selection sync, confirmation invalidation and pruning now live in pure functions (`adoptResult`, `pickKeys`, `prunePick`, `openClearConfirm`) with tests across successive changes. That the hook calls them still needs a render harness, which the project does not have.
+
+## Review round 4 decisions
+
+All 8 findings (and the Low test finding) were checked against the code and were real. Fixes with pure-logic tests were confirmed to fail when the fix is reverted in a scratch copy.
+
+- Rollback changed the effective profile ([Home, Work] assign Travel): **Fixed.** A restored label lands last, so when that would reorder the surviving labels the rollback writes nothing and the result is reported as it stands ("now has ..."). "Change undone" now needs the same label sequence, not just the same set. The older test that expected the reordered result was replaced.
+- Undo recreated a label during Remove: **Fixed.** A restoring add is refused while the profile is being removed (`profileRemoving`), and `isProfileBusy` also covers an Undo run whose entries carry the profile's label, so Remove waits for it. Accepted limit, as in round 3: a write already past its check when Remove starts, on a workspace that did not yet show the label, can leave a harmless hidden orphan label.
+- Starting a run republished a stale list: **Fixed by deleting the line.** The screen's effect already publishes every list change, and `execute` no longer overwrites a newer registry entry. No automated test (the hook has no render harness).
+- Successful settlement hid another device's deletion: **Fixed.** A success whose final labels lack a label this run never tried to remove is marked `noUndo`, so Undo does not put it back.
+- Assignment to a profile deleted and created again under the same id: **Fixed.** The press records the profile epoch and an assignment checks `profileChangedSince` like a restore does (`profile was removed or created again`).
+- Selection pruning skipped a genuinely empty host: **Fixed.** The empty-list exception now applies only until a list has arrived on this screen (`prunePick(..., loading)`).
+- Focus recovery depended on render order: **Fixed.** The run's end and the result/undo records are published in one update (`settle` option, `end(patch)`), so no render sees the run over and the result missing, and the focus effect sees the final selection. Test counts the published states.
+- Pinned bar hidden after Cancel with a focused input: **Fixed.** Closing the editor (Cancel, Save, profile gone) clears the typing flag itself instead of relying on a blur. No automated test (no render harness).
+- Low, test did not run a failed restoring add: **Fixed.** The test now fails the restoring add of Home and asserts that Work is not removed afterwards.

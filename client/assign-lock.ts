@@ -1,4 +1,5 @@
 import type { BulkOutcome, Target } from "./bulk-assign";
+import { profileLabel } from "../shared/profiles";
 
 /**
  * Coordination for profile assignment, shared by the Profiles screen, the sidebar and Undo.
@@ -79,10 +80,15 @@ export function beginRemoval(hostId: string, id: string): () => void {
   return () => void removing.delete(key);
 }
 
+/** True from the press of Remove until its cleanup ends. */
+export function isRemoving(hostId: string, id: string): boolean {
+  return removing.has(`${hostId}\u0000${id}`);
+}
+
 export type ProfileStatus = "present" | "removed" | "unknown";
 
 export function profileStatus(hostId: string, id: string): ProfileStatus {
-  if (removing.has(`${hostId}\u0000${id}`)) return "removed";
+  if (isRemoving(hostId, id)) return "removed";
   if (!mounted.get(hostId)?.size) return "unknown";
   return lastSeen.get(hostId)?.has(id) ? "present" : "removed";
 }
@@ -133,7 +139,7 @@ export function setSession(hostId: string, patch: { result?: ResultRecord | null
   update(hostId, patch);
 }
 
-export type RunHandle = { progress(done: number): void; end(): void };
+export type RunHandle = { progress(done: number): void; end(patch?: { result?: ResultRecord | null; undo?: UndoRecord | null }): void };
 
 /** Starts a run on the host, or returns null when one is already active there. */
 export function tryBeginRun(hostId: string, target: Target, total: number): RunHandle | null {
@@ -145,18 +151,23 @@ export function tryBeginRun(hostId: string, target: Target, total: number): RunH
       const run = getHostState(hostId).run;
       if (!ended && run) update(hostId, { run: { ...run, done } });
     },
-    end() {
+    end(patch) {
       if (ended) return;
       ended = true;
-      update(hostId, { run: null });
+      update(hostId, { ...patch, run: null });
     },
   };
 }
 
-/** True while an assignment to this profile is running on the host (Remove must wait). */
+/** True while an assignment to this profile, or an Undo that puts its label back, is running on the host (Remove must wait). */
 export function isProfileBusy(hostId: string, profileId: string): boolean {
-  const run = getHostState(hostId).run;
-  return run?.target.kind === "assign" && run.target.id === profileId;
+  const target = getHostState(hostId).run?.target;
+  if (target?.kind === "assign") return target.id === profileId;
+  if (target?.kind === "restore") {
+    const label = profileLabel(profileId);
+    return Object.values(target.entries).some((entry) => entry.labels.includes(label));
+  }
+  return false;
 }
 
 export function resetAssignState(): void {

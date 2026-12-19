@@ -43,6 +43,7 @@ import {
   type UndoRecord,
   getHostState,
   lock,
+  isRemoving,
   profileEpoch,
   profileChangedSince,
   profileStatus,
@@ -130,9 +131,11 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const selected = pruneSelection(own.keys, listedKeys);
   const select = (keys: ReadonlySet<string>) => setPick(pickKeys(hostId, keys));
   const listedText = listedKeys.join("\u0000");
+  // Until a list has arrived, an empty one is a list still loading; a retry selection must survive it.
+  const listArrived = useRef(false);
   useEffect(() => {
-    // An empty list is a list still loading; a retry selection must survive until it arrives.
-    if (listedText !== "") setPick((current) => prunePick(current, hostId, listedText.split("\u0000")));
+    if (listedText !== "") listArrived.current = true;
+    setPick((current) => prunePick(current, hostId, listedText === "" ? [] : listedText.split("\u0000"), !listArrived.current));
   }, [listedText, hostId]);
 
   const hostState = useSyncExternalStore(subscribe, () => getHostState(hostId));
@@ -181,18 +184,20 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
 
   async function execute(target: Target, items: readonly Item[], profileName: string) {
     if (items.length === 0 || getHostState(hostId).run) return;
-    if (profileIds) publishProfiles(hostId, profileIds, owner);
     // Move focus off the pressed chip before it is disabled by the run starting.
     summaryRef.current?.focus?.();
     setPick((current) => openClearConfirm(current, hostId, false));
     setExpanded(false);
     const epoch = profileEpoch();
     const total = items.length;
+    // The run must not assign to a profile that was removed or created again after this press.
+    const runTarget: Target = target.kind === "assign" ? { ...target, since: epoch } : target;
+    let headline = "";
     toast.show(`Assigning ${total} workspaces…`);
     const outcomes = await runBulkAssign({
       hostId,
       items,
-      target,
+      target: runTarget,
       io: {
         readLabels: async (item) => {
           const fresh = await paseo.workspaces.ref(item.ref as WorkspaceRef).refresh();
@@ -203,25 +208,24 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
         },
         profileStatus: (id) => profileStatus(hostId, id),
         profileChangedSince: (id, since) => profileChangedSince(hostId, id, since),
+        profileRemoving: (id) => isRemoving(hostId, id),
         lock: (key, fn) => lock(hostId, key, fn),
       },
       nameOf: (id) => known.get(id) ?? id,
+      // Published in the update that ends the run, so focus recovery sees the final selection.
+      settle: (outcomes) => {
+        headline = summarizeBulk(outcomes, runTarget, profileName, false).headline;
+        return {
+          result: { target: runTarget, profileName, outcomes, retryKeys: retryKeysOf(outcomes) },
+          undo: undoPlan(outcomes).items.length > 0 ? { label: headline, outcomes, epoch } : null,
+        };
+      },
       onProgress: (done) => {
         if (total > 20 && done === Math.floor(total / 2)) toast.show(`Assigning ${done} of ${total}…`);
       },
     });
     if (!outcomes) return;
-    const summary = summarizeBulk(outcomes, target, profileName, false);
-    setSession(hostId, {
-      result: {
-        target,
-        profileName,
-        outcomes,
-        retryKeys: retryKeysOf(outcomes),
-      },
-      undo: undoPlan(outcomes).items.length > 0 ? { label: summary.headline, outcomes, epoch } : null,
-    });
-    toast.show(summary.headline);
+    toast.show(headline);
   }
 
   const selectedItems = allItems.filter((item) => selected.has(item.key));

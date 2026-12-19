@@ -325,6 +325,12 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
     }
   }
 
+  /** Closing the editor unmounts its inputs, which may not report a blur (a native button press keeps the keyboard up). */
+  function stopEditing() {
+    setEditing(null);
+    setTyping(false);
+  }
+
   function startEdit(profile: Profile) {
     editBase.current = profile;
     setEditing(profile.id);
@@ -346,7 +352,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
     const live = profiles.find((profile) => profile.id === id);
     if (!live) {
       setAddMessage("This profile was removed on another device.");
-      setEditing(null);
+      stopEditing();
       return;
     }
     // Keep the draft and refuse to overwrite an edit made elsewhere since it was opened.
@@ -362,7 +368,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
           : profile,
       ),
     );
-    if (ok) setEditing(null);
+    if (ok) stopEditing();
   }
 
   const showBar = bulk.selectMode && !typing;
@@ -527,7 +533,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
                 <Pressable accessibilityRole="button" onPress={() => void commitEdit(profile.id)}>
                   <Text style={styles.link}>Save</Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" onPress={() => setEditing(null)}>
+                <Pressable accessibilityRole="button" onPress={stopEditing}>
                   <Text style={styles.link}>Cancel</Text>
                 </Pressable>
               </View>
