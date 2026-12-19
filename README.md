@@ -33,12 +33,13 @@ To pin a stable version, add `--ref` with a release tag (see [Dev and pinning](#
 - **Unassigned and mixed projects**: projects with no assigned workspace appear under "Unassigned". A project whose workspaces are in several profiles appears whole under "Multiple profiles", and choosing one of those profiles shows the whole project.
 - **Recent**: the workspaces you opened most recently on this device. The number shown is the Recent limit, set on the Profiles screen.
 - **Pinned**: workspaces you pinned, using the pin button on a workspace row or in the workspace header.
+- **Filter**: the box under the chips narrows projects and workspaces by name (case-insensitive substring; a project name keeps all its workspaces). It applies on top of the selected profile, Recent and Pinned, expands what matches without changing your saved collapsed layout, and offers Clear filter when nothing matches.
 - **Removing a profile** reports how many workspaces had the label cleared.
 
 ## Per device versus per host
 
 - **Per host** (shared by every client of the daemon): the list of profiles, their names, icons and order, and their environment variables.
-- **Per device**: the selected profile, the show-unassigned flag, collapsed tree nodes, the Recent limit, and the visit history that Recent uses.
+- **Per device**: the selected profile, the show-unassigned flag, collapsed tree nodes, the Recent limit, and the visit history that Recent uses. The filter text is per device and session only (not stored).
 
 ## Screenshots
 

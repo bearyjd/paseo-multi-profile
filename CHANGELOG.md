@@ -4,6 +4,8 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+- Profiles sidebar: a filter box above the tree narrows projects and workspaces by name (case-insensitive substring), auto-expands what matches and offers a Clear filter button when nothing matches. It applies on top of the selected profile, Recent and Pinned, and is kept per device for the session only.
+
 ## [0.3.0] - 2026-12-18
 
 - Profiles sidebar: new Recent and Pinned views, with the Recent limit (1 to 100, default 5) set on the Profiles screen.
