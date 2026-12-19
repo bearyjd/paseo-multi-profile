@@ -336,3 +336,16 @@ All 7 findings (and the Low test finding) were checked against the code and were
 - Pruning raced with a failure result: **Fixed.** `adoptResult` drops keys that are not listed (keeping the loading exception), so a vanished workspace is not selected when it returns. No render test; the pure function is tested.
 - Editor unmounted by another device's deletion left the typing flag set: **Fixed.** An effect closes the editor and clears the flag when the edited profile is gone. No render test (no harness).
 - Low, settlement retry not covered: **Fixed.** A test makes the first settle read fail and the second succeed; it fails if the retry is removed.
+
+## Review round 6 decisions
+
+All 7 findings (and the Low test finding) were checked against the code and were real; none was rejected. Runner fixes with pure-logic tests were confirmed to fail when the fix is reverted in a scratch copy. The screen effects have no render harness; their pure parts are tested.
+
+- Undo compared label sets, so a reordering by another device passed revalidation: **Fixed.** The `expected` check compares sequences (`sameSeq`).
+- Settlement made a foreign addition undoable: **Fixed.** A success is `noUndo` when the final labels hold a label this run did not try to add, as well as when one it did not try to remove is gone (`changedElsewhere`).
+- Restoring `[Home, Work]` from `[Work]` could leave no profile: **Fixed.** The adds that come before the first label that must be removed and added again go first, then the removals, then the rest of the adds. Home is added before Work is removed.
+- Restore validated additions only up front: **Fixed.** A restoring add is checked again (`addBlock`) immediately before it is written; a blocked add stops the run for that workspace and settlement reports it.
+- Remount reselected failures the user had cleared: **Fixed.** Any change of the selection records the current result in `dismissedResults` (assign-lock.ts); `adoptResult` skips a dismissed result.
+- Result card said failed workspaces are still selected after Clear selection: **Fixed.** The heading (`failedHeading`) and the retry footer follow whether a failed workspace is still selected.
+- Focus did not return to Clear profile after a confirmed Clear: **Fixed.** `focusAfterRun` takes `cleared`; the confirmation effect no longer tries to focus the chip while the run is starting.
+- Low, overlapping-run test only checked the first write: **Fixed.** It asserts the full per-workspace call sequence.

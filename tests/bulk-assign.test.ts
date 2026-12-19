@@ -8,6 +8,7 @@ import {
   discardIsActive,
   emptyPick,
   focusAfterRun,
+  failedHeading,
   headerVisible,
   onHost,
   pressTarget,
@@ -37,6 +38,7 @@ import {
 } from "../client/bulk-assign";
 import {
   beginRemoval,
+  dismissedResults,
   getHostState,
   isProfileBusy,
   lock,
@@ -391,7 +393,7 @@ describe("concurrent writers and ordering", () => {
       expect(profiles[0]).toBe(L("work"));
       // Per key, the calls of each sequence are contiguous: no interleaving.
       const mine = host.calls.filter((c) => c.key === k).map((c) => `${c.label}:${c.assigned}`);
-      expect(mine.slice(0, 1)[0]).toMatch(/^profile:(home|work):true$/);
+      expect(mine).toEqual([`${L("home")}:true`, `${L("work")}:true`, `${L("home")}:false`]);
     }
     expect(host.maxInFlight).toBeLessThanOrEqual(4);
   });
@@ -1356,5 +1358,87 @@ describe("review round 5", () => {
     const [o] = (await restoreRun(host, [a], assignTo("work"), io))!;
     expect(o.status).toBe("assigned");
     expect(reads).toBe(3);
+  });
+});
+
+describe("review round 6", () => {
+  const restoreEntry = (labels: string[], expected: string[], since?: number): Target => ({
+    kind: "restore",
+    entries: { a: { labels, expected } },
+    ...(since === undefined ? {} : { since }),
+  });
+
+  it("Undo does not overwrite a reordering by another device", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("travel"), L("work")]);
+    const [o] = await run(host, [a], restoreEntry([L("home")], [L("work"), L("travel")]));
+    expect(o).toMatchObject({ status: "failed", reason: "changed since; left as is" });
+    expect(host.calls).toHaveLength(0);
+  });
+
+  it("a label another device added during a settled restore makes the workspace not undoable", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", []);
+    host.faults = [{ at: 0, mode: "reject-after" }];
+    host.externalWrites = [{ atCall: 0, fn: (h) => h.labels.set("a", [...h.labels.get("a")!, L("work")]) }];
+    const [o] = await run(host, [a], restoreEntry([L("home"), L("work")], []));
+    expect(o.status).toBe("assigned");
+    expect(o.noUndo).toBe(true);
+    expect(undoPlan([o]).items).toHaveLength(0);
+  });
+
+  it("restoring [Home, Work] from [Work] adds Home before it removes Work", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("work")]);
+    const [o] = await run(host, [a], restoreEntry([L("home"), L("work")], [L("work")]));
+    expect(o.status).toBe("assigned");
+    expect(host.calls.map((c) => `${c.label}:${c.assigned}`)).toEqual([
+      `${L("home")}:true`,
+      `${L("work")}:false`,
+      `${L("work")}:true`,
+    ]);
+    expect(host.labels.get("a")).toEqual([L("home"), L("work")]);
+  });
+
+  it("a restoring add is checked again just before it is written", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("work")]);
+    let recreated = false;
+    host.externalWrites = [{ atCall: 0, fn: () => (recreated = true) }];
+    const io = host.io();
+    io.profileChangedSince = (id) => id === "work" && recreated;
+    const [o] = (await runBulkAssign({
+      hostId: "h1",
+      items: [a],
+      target: restoreEntry([L("home"), L("work")], [L("work")], 0),
+      io,
+      retryDelayMs: 0,
+      guard: false,
+    }))!;
+    expect(o.status).toBe("failed");
+    expect(host.calls.some((c) => c.label === L("work") && c.assigned)).toBe(false);
+  });
+
+  it("the retry wording follows the current selection", () => {
+    const outcomes: BulkOutcome[] = [
+      { key: "a", title: "a", projectTitle: "P", status: "failed", reason: "x", before: [], after: [], item: item("a") },
+    ];
+    expect(summarizeBulk(outcomes, assignTo("work"), "Work", false, true).footer).not.toBeNull();
+    expect(summarizeBulk(outcomes, assignTo("work"), "Work", false, false).footer).toBeNull();
+    expect(failedHeading(true)).toBe("Failed, still selected");
+    expect(failedHeading(false)).toBe("Failed");
+  });
+
+  it("a result whose selection the user changed is not adopted again", () => {
+    const result = { retryKeys: ["a"] };
+    expect(adoptResult("h1", result, ["a"], false, dismissedResults)).not.toBeNull();
+    dismissedResults.add(result);
+    expect(adoptResult("h1", result, ["a"], false, dismissedResults)).toBeNull();
+    expect(adoptResult("h1", { retryKeys: ["a"] }, ["a"], false, dismissedResults)).not.toBeNull();
+  });
+
+  it("focus returns to Clear profile after a Clear run that leaves workspaces selected", () => {
+    expect(focusAfterRun({ selectedCount: 2, profileCount: 3, cleared: true })).toBe("clear-profile");
+    expect(focusAfterRun({ selectedCount: 0, profileCount: 3, cleared: true })).toBe("summary");
   });
 });

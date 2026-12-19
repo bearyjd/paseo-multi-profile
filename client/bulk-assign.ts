@@ -252,7 +252,7 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     }
   }
   const { desired, expected } = desiredFor(target, item);
-  if (expected && !sameSet(before, expected)) {
+  if (expected && !sameSeq(before, expected)) {
     return failed(item, before, before, "changed since; left as is");
   }
   const plan = planFor(target, live, desired);
@@ -281,11 +281,20 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   let firstError: unknown = null;
   const adds = plan.add.map((label) => ({ label, assigned: true }));
   const removes = plan.remove.map((label) => ({ label, assigned: false }));
-  // Putting labels back in order removes them first, or the removal would undo the add.
-  const edits = plan.add.some((label) => plan.remove.includes(label)) ? [...removes, ...adds] : [...adds, ...removes];
+  // A label that must be put back in order is removed before it is added again. The adds that come
+  // before the first such label go first, so the workspace is never left with no profile at all.
+  const lead = plan.add.findIndex((label) => plan.remove.includes(label));
+  const split = lead < 0 ? adds.length : lead;
+  const edits = [...adds.slice(0, split), ...removes, ...adds.slice(split)];
   const attemptedAdds = new Set<string>();
   const attemptedRemoves = new Set<string>();
   for (const edit of edits) {
+    // The profile may have been removed or created again while earlier edits were written.
+    const block = target.kind === "restore" && edit.assigned ? addBlock(edit.label) : null;
+    if (block) {
+      firstError ??= new Error(block);
+      break;
+    }
     (edit.assigned ? attemptedAdds : attemptedRemoves).add(edit.label);
     try {
       await io.write(item, edit.label, edit.assigned);
@@ -323,11 +332,13 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   if (observedOnce === "unreadable") return failed(item, before, null, COULD_NOT_CONFIRM);
   if (observedOnce === null) return failed(item, before, null, "workspace no longer exists");
   const observed = unique(profileLabelsOf(observedOnce));
-  // A label that is gone although this run never tried to remove it was removed by another
-  // device; the run still succeeded, but Undo must not put that label back.
-  const removedElsewhere = (labels: readonly string[]) =>
-    before.some((label) => !labels.includes(label) && !attemptedRemoves.has(label));
-  if (sameSeq(observed, desired)) return succeeded(item, "assigned", before, observed, removedElsewhere(observed));
+  // A label that is gone although this run never tried to remove it, or present although this run
+  // never tried to add it, is another device's doing; the run still succeeded, but Undo must not
+  // touch that workspace.
+  const changedElsewhere = (labels: readonly string[]) =>
+    before.some((label) => !labels.includes(label) && !attemptedRemoves.has(label)) ||
+    labels.some((label) => !before.includes(label) && !attemptedAdds.has(label));
+  if (sameSeq(observed, desired)) return succeeded(item, "assigned", before, observed, changedElsewhere(observed));
 
   const addedTarget = desired.some((label) => observed.includes(label) && !before.includes(label));
   let finalLabels = observed;
@@ -365,7 +376,7 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     if (again === "unreadable") return failed(item, before, null, COULD_NOT_CONFIRM);
     if (again === null) return failed(item, before, null, "workspace no longer exists");
     finalLabels = unique(profileLabelsOf(again));
-    if (sameSeq(finalLabels, desired)) return succeeded(item, "assigned", before, finalLabels, removedElsewhere(finalLabels));
+    if (sameSeq(finalLabels, desired)) return succeeded(item, "assigned", before, finalLabels, changedElsewhere(finalLabels));
   }
 
   if (sameSeq(finalLabels, before)) {
@@ -408,6 +419,7 @@ export function profileDisplayNames(profiles: readonly { id: string; name: strin
 }
 
 export const RETRY_FOOTER = "Failed workspaces are still selected. Choose a profile above to try again.";
+export const failedHeading = (retrySelected: boolean) => (retrySelected ? "Failed, still selected" : "Failed");
 export const SUCCEEDED_LIMIT = 10;
 export const FAILED_LIMIT = 5;
 
@@ -427,6 +439,8 @@ export function summarizeBulk(
   target: Target,
   profileName: string,
   expanded: boolean,
+  /** False once the user no longer has the failed workspaces selected; the retry footer then goes. */
+  retrySelected = true,
 ): BulkSummary {
   const names = identities(outcomes);
   const total = outcomes.length;
@@ -478,7 +492,7 @@ export function summarizeBulk(
     succeeded: succeededLines,
     failed: failedLines,
     failedTotal: f,
-    footer: f > 0 && target.kind !== "restore" ? RETRY_FOOTER : null,
+    footer: f > 0 && target.kind !== "restore" && retrySelected ? RETRY_FOOTER : null,
   };
 }
 
@@ -552,8 +566,10 @@ export function adoptResult(
   result: { retryKeys: readonly string[] } | null,
   listed: Iterable<string>,
   loading = false,
+  /** Results whose selection the user already changed; they are not adopted again (for example after a remount). */
+  dismissed?: { has(result: object): boolean },
 ): { pick: PickState; selectMode: boolean } | null {
-  if (!result) return null;
+  if (!result || dismissed?.has(result)) return null;
   // A workspace that is not listed (it vanished during the run) is not selected, or it would come back selected.
   const pick = prunePick(pickKeys(hostId, new Set(result.retryKeys)), hostId, listed, loading);
   return { pick, selectMode: result.retryKeys.length > 0 };
@@ -597,8 +613,14 @@ export const labelGroupKeys = (key: string, labels: readonly string[]): string[]
   labels.map((label, index) => `${key}\u0000${index}\u0000${label}`);
 
 /** Where focus goes when a run starts and when it ends. */
-export function focusAfterRun(state: { selectedCount: number; profileCount: number }): "first-profile" | "clear-profile" | "summary" {
+export function focusAfterRun(state: {
+  selectedCount: number;
+  profileCount: number;
+  /** The run was a Clear, whose confirmation was opened from the Clear profile chip. */
+  cleared?: boolean;
+}): "first-profile" | "clear-profile" | "summary" {
   if (state.selectedCount === 0) return "summary";
+  if (state.cleared) return "clear-profile";
   return state.profileCount > 0 ? "first-profile" : "clear-profile";
 }
 

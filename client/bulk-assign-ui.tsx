@@ -16,6 +16,7 @@ import {
   buildSections,
   currentProfileText,
   discardIsActive,
+  failedHeading,
   doneAction,
   emptyPick,
   focusAfterRun,
@@ -41,6 +42,7 @@ import {
 import {
   type ResultRecord,
   type UndoRecord,
+  dismissedResults,
   getHostState,
   lock,
   isRemoving,
@@ -129,7 +131,12 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const own = pick.hostId === hostId ? pick : emptyPick(hostId);
   // Shown pruned at once; the effect below prunes the stored selection for good.
   const selected = pruneSelection(own.keys, listedKeys);
-  const select = (keys: ReadonlySet<string>) => setPick(pickKeys(hostId, keys));
+  // Changing the selection ends the retry selection of the last result for good, also for a screen opened later.
+  const select = (keys: ReadonlySet<string>) => {
+    const last = getHostState(hostId).result;
+    if (last) dismissedResults.add(last);
+    setPick(pickKeys(hostId, keys));
+  };
   const listedText = listedKeys.join("\u0000");
   // Until a list has arrived, an empty one is a list still loading; a retry selection must survive it.
   const listArrived = useRef(false);
@@ -146,7 +153,7 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   // in the selection, so the "still selected" text is true on any instance of the screen.
   if (hostState.result !== mergedResult) {
     setMergedResult(hostState.result);
-    const adopted = adoptResult(hostId, hostState.result, listedKeys, !listArrived.current);
+    const adopted = adoptResult(hostId, hostState.result, listedKeys, !listArrived.current, dismissedResults);
     if (adopted) {
       setPick(adopted.pick);
       if (adopted.selectMode) setSelectMode(true);
@@ -160,14 +167,15 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const wasConfirming = useRef(false);
   useEffect(() => {
     if (confirmClear) cancelRef.current?.focus?.();
-    else if (wasConfirming.current) clearChipRef.current?.focus?.();
+    else if (wasConfirming.current && !running) clearChipRef.current?.focus?.();
     wasConfirming.current = confirmClear;
   }, [confirmClear]);
   const wasRunning = useRef(running);
   useEffect(() => {
     if (running) summaryRef.current?.focus?.();
     else if (wasRunning.current) {
-      const place = focusAfterRun({ selectedCount: selected.size, profileCount: list.length });
+      const cleared = hostState.result?.target.kind === "clear";
+      const place = focusAfterRun({ selectedCount: selected.size, profileCount: list.length, cleared });
       (place === "summary" ? summaryRef : place === "first-profile" ? firstChipRef : clearChipRef).current?.focus?.();
     }
     wasRunning.current = running;
@@ -478,7 +486,8 @@ export function ResultCard({ c, theme, cardStyle }: { c: BulkController; theme: 
     );
   }
   if (!record) return null;
-  const summary = summarizeBulk(record.outcomes as readonly BulkOutcome[], record.target, record.profileName, c.expanded);
+  const retrySelected = record.retryKeys.some((key) => c.selected.has(key));
+  const summary = summarizeBulk(record.outcomes as readonly BulkOutcome[], record.target, record.profileName, c.expanded, retrySelected);
   return (
     <View style={cardStyle}>
       <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.colors.foreground }}>
@@ -493,7 +502,7 @@ export function ResultCard({ c, theme, cardStyle }: { c: BulkController; theme: 
       ) : null}
       {summary.failedTotal > 0 ? (
         <>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Failed, still selected</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{failedHeading(retrySelected)}</Text>
           <OutcomeList lines={summary.failed} theme={theme} danger />
           {summary.failedTotal > summary.failed.length || c.expanded ? (
             <TextButton

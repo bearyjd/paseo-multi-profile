@@ -116,6 +116,9 @@ export type HostState = {
   readonly undo: UndoRecord | null;
 };
 
+/** Results whose retry selection the user already changed, so a screen opened later does not select it again. */
+export const dismissedResults = new WeakSet<object>();
+
 const EMPTY: HostState = { run: null, result: null, undo: null };
 const states = new Map<string, HostState>();
 const listeners = new Set<() => void>();
