@@ -373,7 +373,7 @@ printf '#!/bin/sh\ngit tag -a v9.9.9 -m unapproved HEAD\n' >.git/hooks/post-comm
 expect "publish ok" 0 '"pr_number":7' publish.sh "${P[@]}"
 rm -f .git/hooks/post-commit
 check "fixture: the hook made an annotated tag on the commit that was pushed" '[ "$(git cat-file -t refs/tags/v9.9.9)" = tag ] && [ "$(git rev-parse "v9.9.9^{commit}")" = "$(git ls-remote origin refs/heads/feat/x | cut -f1)" ]'
-check "publish did not push a local annotated tag although push.followTags is set" '[ -z "$(git ls-remote --tags origin v9.9.9)" ]'
+check "publish did not push a local annotated tag although push.followTags is set (origin answered, so an empty list is real)" '[ -n "$(git ls-remote origin refs/heads/feat/x)" ] && [ -z "$(git ls-remote --tags origin v9.9.9)" ]'
 git tag -d v9.9.9 >/dev/null; git config --unset push.followTags
 sha=$(jq -r .outputs.head_sha <<<"$last")
 check "pushed the approved commit" '[ "$(git ls-remote origin refs/heads/feat/x | cut -f1)" = "$sha" ]'
@@ -968,6 +968,12 @@ check "paths_plain dies when grep itself errors" '[ "$st" != 0 ] && grep -q "cou
 check "fixture: the tree is still clean after the helper cases" '[ -z "$(command git status --porcelain)" ]'
 command git -C "$T/repo" checkout -q -- scripts/lib/changelog.mjs
 expect "tag" 0 "release.yml" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+# A checkout whose HEAD has moved on past the approved merge, with a committed change to a helper and a clean tree,
+# must still be refused: the comparison is with the approved commit, not with HEAD.
+echo "// later commit" >>scripts/release.mjs && command git commit -qam "later change to the helper"
+check "fixture: the tree is clean and HEAD is not the approved merge commit" '[ -z "$(command git status --porcelain)" ] && [ "$(command git rev-parse HEAD)" != "$merged_oid" ]'
+expect "tag refuses a clean checkout whose committed helper differs from the approved merge commit" 1 "differs from the approved merge commit" release-tag.sh PLAYBOOK_INPUT_VERSION="$ver" PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT="$merged_oid"
+command git -C "$T/repo" reset -q --hard "$merged_oid"
 check "the tag points at the approved merge commit" '[ "$(command git rev-parse "refs/tags/v$ver^{commit}")" = "$merged_oid" ]'
 V="PLAYBOOK_INPUT_VERSION=$ver PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=$merged_oid"
 echo '[]' >"$FAKE/runs.json"; expect "wait-release: no run yet" 75 "no Release run" wait-release.sh $V
@@ -992,6 +998,10 @@ check "fixture: the real tag is gone from origin" '[ -z "$(rtag)" ]'
 expect "wait-release refuses a suffix-matching ref at the approved commit when the real tag is missing" 1 "it points at nothing" wait-release.sh $V
 git push -q origin "$merged_oid:refs/tags/v$ver"
 check "fixture: the lightweight tag exists on origin" '[ "$(rtag)" = "$merged_oid" ] && [ "$(git cat-file -t "$merged_oid")" = commit ]'
+mkdir -p "$T/fail-lsremote"
+printf '#!/usr/bin/env bash\nif [ "$1" = ls-remote ]; then echo "fatal: simulated connection reset" >&2; exit 128; fi\nif [ "$*" = "remote get-url origin" ] || [ "$*" = "remote get-url --push --all origin" ]; then echo https://github.com/o/r.git; exit 0; fi\nexec %s "$@"\n' "$REALGIT" >"$T/fail-lsremote/git"
+chmod +x "$T/fail-lsremote/git"
+expect "wait-release retries (75) when the tag cannot be read from origin" 75 "retrying" wait-release.sh $V PATH="$T/fail-lsremote:$PATH"
 expect "wait-release accepts a lightweight tag at the approved merge commit" 0 '"release_url":"R"' wait-release.sh $V
 git push -q origin ":refs/archive/refs/tags/v$ver"
 git push -q origin ":refs/tags/v$ver" && git push -q origin "$tagobj:refs/tags/v$ver"

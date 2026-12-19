@@ -14,7 +14,7 @@ origin_repo
 runs=$(gh run list --repo "$REPO" --workflow release.yml --limit 30 --json headBranch,headSha,status,conclusion,url) || not_yet "gh run list failed; retrying"
 run=$(jq -c --arg tag "$tag" '[.[] | select(.headBranch == $tag)] | first // empty' <<<"$runs")
 [ -n "$run" ] || not_yet "no Release run for $tag yet"
-rows=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}") || die "could not read $tag from origin"
+rows=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}") || not_yet "could not read $tag from origin; retrying"
 # Exact ref names only (ls-remote patterns also match suffixes). An annotated tag's peeled row names the commit; a lightweight tag has only the plain row.
 tagged=$(awk -F'\t' -v p="refs/tags/$tag^{}" '$2 == p {print $1}' <<<"$rows")
 [ -n "$tagged" ] || tagged=$(awk -F'\t' -v p="refs/tags/$tag" '$2 == p {print $1}' <<<"$rows")
