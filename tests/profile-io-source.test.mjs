@@ -46,7 +46,9 @@ describe("profile import and export source checks", () => {
     expect(card).toMatch(/controller\.apply\(okPlan\.result, revision\)/);
     // Wiring only: the decisions themselves are tested as functions in profile-io-state.test.ts.
     expect(card).toMatch(/!confirmationSatisfied\(io, key\)\) return/);
-    expect(card).toMatch(/io\.includeEnv \?[\s\S]*accessibilityRole="alert"[\s\S]*API keys/);
+    expect(card).toMatch(
+      /\) : io\.includeEnv \? \(\s*<Text accessibilityRole="alert"[^>]*>\s*On: the text will contain every environment value in plain text, including API keys/,
+    );
   });
 
   it("the screen cancels confirmation on list change or editor open, and leaves a removed editor", () => {
@@ -69,7 +71,7 @@ describe("profile import and export source checks", () => {
     expect(screen).toMatch(/editedProfile\(live, \{ name: editName, envText, providers \}\)/);
     expect(screen).not.toMatch(/parseEnv/);
     // The unreadable screen keeps the import visible and offers a retry.
-    expect(screen).toMatch(/unavailableNotes\(io\)/);
+    expect(screen).toMatch(/unavailableNotes\(io, state\.status\)/);
     expect(screen).toMatch(/state\.status === "error"/);
     // The card renders its buttons from the confirmation that exists, and drops a stale flag.
     expect(card).toMatch(/confirmationShown\(io, key\)/);
@@ -77,7 +79,8 @@ describe("profile import and export source checks", () => {
     // Announcements come from the screen, which stays mounted, and a failed retry is caught.
     expect(card).not.toMatch(/AccessibilityInfo/);
     expect(screen).toMatch(/Platform\.OS !== "android"[\s\S]*announceForAccessibility\(io\.announcement\.text\)/);
-    expect(screen).toMatch(/retryReload\(\(\) => state\.reload\(\)\)/);
+    // A repeated Check renders new keys, so a live region has fresh content to read out again.
+    expect(card).toMatch(/key=\{`\$\{io\.announcement\?\.seq\}:\$\{index\}`\}/);
     expect(card).toMatch(/type: "copied", seq/);
   });
 

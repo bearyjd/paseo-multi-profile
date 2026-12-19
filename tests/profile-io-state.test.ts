@@ -5,7 +5,6 @@ import {
   checkAnnouncement,
   confirmationSatisfied,
   confirmationShown,
-  retryReload,
   editBlocked,
   listChangeAction,
   unavailableNotes,
@@ -61,6 +60,14 @@ describe("profileIoReducer", () => {
       confirming: null,
       applying: false,
     });
+  });
+
+  it("pressing Check twice on the same invalid text gives two different announcements", () => {
+    const fail: ProfileIoAction = { type: "checkFailed", errors: ["bad"] };
+    const once = profileIoReducer(initialProfileIoState, fail);
+    const twice = profileIoReducer(once, fail);
+    expect(twice.announcement?.text).toBe(once.announcement?.text);
+    expect(twice.announcement?.seq).not.toBe(once.announcement?.seq);
   });
 
   it("toggling the switch clears a shown export and the warning follows the switch", () => {
@@ -355,11 +362,6 @@ describe("review fixes (round 2)", () => {
     expect(profileIoReducer(failed, { type: "listChanged" }).exportError).toBeNull();
   });
 
-  it("a failed reload gives a message instead of rejecting", async () => {
-    expect(await retryReload(async () => {})).toBeNull();
-    expect(await retryReload(() => Promise.reject(new Error("offline")))).toMatch(/Could not reload/);
-  });
-
   it("the editor cannot open while an import is saving", () => {
     expect(editBlocked(run([{ type: "applyStarted" }], checked("t")))).toBe(true);
     expect(editBlocked(checked("t"))).toBe(false);
@@ -383,11 +385,19 @@ describe("review fixes (round 2)", () => {
   });
 
   it("the unreadable screen says what happened to a kept import", () => {
-    expect(unavailableNotes(initialProfileIoState)).toEqual([]);
+    expect(unavailableNotes(initialProfileIoState, "invalid")).toEqual([]);
     const kept = run([{ type: "applyRefused", message: "Not imported. x" }], checked("pasted"));
-    const notes = unavailableNotes({ ...kept, importText: "pasted" });
+    const notes = unavailableNotes({ ...kept, importText: "pasted" }, "invalid");
     expect(notes[0]).toBe("Not imported. x");
     expect(notes[1]).toContain("pasted import text is kept");
+  });
+
+  it("a reload that resolves into the error state still shows the reload failure", () => {
+    // Paseo's reload() is a refetch that does not reject on a network failure; the status decides.
+    expect(unavailableNotes(initialProfileIoState, "error")).toEqual([
+      "Could not reload the profile settings. Check the connection and try again.",
+    ]);
+    expect(unavailableNotes(initialProfileIoState, "loading")).toEqual([]);
   });
 
   it("names the removed-editor message once", () => {

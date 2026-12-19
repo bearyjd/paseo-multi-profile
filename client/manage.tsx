@@ -18,7 +18,6 @@ import {
   listChangeAction,
   profileIoReducer,
   resolveEditing,
-  retryReload,
   unavailableNotes,
 } from "./profile-io-state";
 import { removalMessage } from "./project-sections";
@@ -150,7 +149,6 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const [recentLimit, setRecentLimit] = useState("");
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
-  const [reloadError, setReloadError] = useState<string | null>(null);
   const paseo = usePaseo();
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -238,20 +236,15 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     return (
       <View style={styles.body}>
         <Text style={styles.h}>Profile settings are unreadable</Text>
-        {unavailableNotes(io).map((note) => (
+        {unavailableNotes(io, state.status).map((note) => (
           <Text key={note} accessibilityRole="alert" style={styles.danger}>
             {note}
           </Text>
         ))}
-        {reloadError ? (
-          <Text accessibilityRole="alert" style={styles.danger}>
-            {reloadError}
-          </Text>
-        ) : null}
         {state.status === "error" ? (
           <Pressable
             accessibilityRole="button"
-            onPress={() => void retryReload(() => state.reload()).then(setReloadError)}
+            onPress={() => void state.reload().catch(() => undefined)}
             style={styles.button}
           >
             <Text style={styles.buttonText}>Try again</Text>

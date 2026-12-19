@@ -343,7 +343,7 @@ export function ProfileIoCard({
       {io.errors.length > 0 ? (
         <View accessibilityRole="alert" accessibilityLiveRegion="assertive" style={{ gap: 4 }}>
           {io.errors.map((error, index) => (
-            <Text key={`${index}:${error}`} style={danger}>
+            <Text key={`${io.announcement?.seq}:${index}`} style={danger}>
               {error}
             </Text>
           ))}
@@ -356,8 +356,8 @@ export function ProfileIoCard({
       ) : null}
       {okPlan ? (
         <View accessibilityLiveRegion="polite" style={{ gap: 4 }}>
-          {describePlan(okPlan, io.mode).map((line) => (
-            <Text key={line} style={{ color: colors.foreground, fontSize: 13 }}>
+          {describePlan(okPlan, io.mode).map((line, index) => (
+            <Text key={`${io.announcement?.seq}:${index}`} style={{ color: colors.foreground, fontSize: 13 }}>
               {line}
             </Text>
           ))}

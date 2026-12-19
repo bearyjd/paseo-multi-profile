@@ -384,3 +384,15 @@ All nine findings were checked against the code and held up; none was rejected.
 | 19 | Low: a failed export's message survives a list change | Accept. Cleared independently of the export text. | reducer test |
 | 20 | Low: source-fragment tests for confirmation | Accept. The decisions are functions with transition tests; the source test now checks only wiring. | `confirmationSatisfied` tests |
 | 21 | Low: unchanged test does not assert counts | Accept. Asserts added, updated and unchanged counts plus a differing control. | planImport test |
+
+### Round 4 (Codex review of the branch)
+
+All five findings were checked against the code and held up; none was rejected.
+
+| # | Finding | Decision | Evidence |
+| --- | --- | --- | --- |
+| 22 | High: 130,000 non-string `envProviders` entries make Zod build one issue each | Accept. A raw check of `env` values and `envProviders` entries runs before the schema, so one short error replaces the issue list. | Test spies on `ProfileSchema.safeParse`; fails without the fix |
+| 23 | Medium: `reload()` resolves on a network failure, so the reload-failure message and the Try again message were missing | Accept. The message is derived from the settings status (`error`), not from a rejection. `retryReload` and `reloadError` are deleted. | `unavailableNotes` status test |
+| 24 | Medium: a NUL in an env value passes the editor round trip | Accept. NUL joins the line-break rule on import and export. | Parse and export tests with `\u0000` |
+| 25 | Medium: a repeated Check with identical text gives screen readers nothing new | Accept. Live-region children are keyed by the announcement counter, so each Check renders fresh nodes. | Source wiring test (the reducer already incremented the counter) |
+| 26 | Low: the environment-warning test could match unrelated text | Accept. The regex is anchored to the on-state alert's opening text. | Source test |

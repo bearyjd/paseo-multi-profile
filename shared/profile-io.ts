@@ -103,7 +103,7 @@ function profileProblems(profile: Profile, forExport: boolean): Problem[] {
   if (entries.some(([key]) => !validEnvKey(key))) problems.push("envKey");
   const back = parseEnv(formatEnv(profile.env));
   const lossy = entries.some(
-    ([key, value]) => /[\r\n]/.test(value) || !hasOwn(back, key) || back[key] !== value,
+    ([key, value]) => /[\r\n\0]/.test(value) || !hasOwn(back, key) || back[key] !== value,
   );
   if (lossy) problems.push("envValue");
   const trimmed = profile.envProviders.map((item) => item.trim());
@@ -127,14 +127,14 @@ const IMPORT_REASON: Record<Problem, string> = {
   envKey:
     "an environment variable name is not valid. Names use letters, digits and _, and do not start with a digit.",
   envValue:
-    "an environment value has a line break or starts or ends with a space, which this app cannot keep. Remove it from the text and set the variable on the Profiles screen.",
+    "an environment value has a line break or a NUL character, or starts or ends with a space, which this app cannot keep. Remove it from the text and set the variable on the Profiles screen.",
   providers: "a provider name is blank or contains a comma or a line break.",
 };
 
 const EXPORT_REASON: Record<Problem, string> = {
   name: "the name is empty",
   envKey: "an environment variable name is not valid",
-  envValue: "an environment value has a line break or an edge space",
+  envValue: "an environment value has a line break, a NUL character or an edge space",
   providers: "the provider list has a blank, repeated, padded or comma entry",
 };
 
@@ -231,6 +231,13 @@ export function parseProfileDocument(text: string): ParseResult {
     if (includesEnv ? !(hasEnv && hasProviders) : hasEnv || hasProviders) contradiction = true;
     if (hasEnv && isRecord(entry.env) && Object.keys(entry.env).some((key) => !validEnvKey(key))) {
       rawErrors.push(`Profile ${index + 1}: ${IMPORT_REASON.envKey}`);
+    }
+    // Checked here so the schema never builds one issue per bad entry of a huge list.
+    if (hasEnv && isRecord(entry.env) && Object.values(entry.env).some((item) => typeof item !== "string")) {
+      rawErrors.push(`Profile ${index + 1}: env is not valid.`);
+    }
+    if (hasProviders && Array.isArray(entry.envProviders) && entry.envProviders.some((item) => typeof item !== "string")) {
+      rawErrors.push(`Profile ${index + 1}: envProviders is not valid.`);
     }
   });
   if (contradiction) {

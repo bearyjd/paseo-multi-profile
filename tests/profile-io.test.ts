@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { editedProfile } from "../client/profile-edit";
 import {
   PROFILE_IO_FORMAT,
@@ -13,6 +13,7 @@ import {
 } from "../shared/profile-io";
 import {
   type Profile,
+  ProfileSchema,
   formatEnv,
   parseEnv,
   profilesEqual,
@@ -113,8 +114,8 @@ describe("buildExport", () => {
   const violations: [string, Profile, string][] = [
     ["a whitespace-only name", base({ name: "   " }), "the name is empty."],
     ["an invalid variable name", base({ env: { "A=B": "secret-1" } }), "an environment variable name is not valid."],
-    ["a line break in a value", base({ env: { A: "line\nbreak-secret" } }), "an environment value has a line break or an edge space."],
-    ["an edge space in a value", base({ env: { A: " edge-secret" } }), "an environment value has a line break or an edge space."],
+    ["a line break in a value", base({ env: { A: "line\nbreak-secret" } }), "an environment value has a line break, a NUL character or an edge space."],
+    ["an edge space in a value", base({ env: { A: " edge-secret" } }), "an environment value has a line break, a NUL character or an edge space."],
     ["a repeated provider", base({ envProviders: ["claude", "claude"] }), "the provider list has a blank, repeated, padded or comma entry."],
     ["a blank provider", base({ envProviders: [" "] }), "the provider list has a blank, repeated, padded or comma entry."],
     ["a padded provider", base({ envProviders: [" claude "] }), "the provider list has a blank, repeated, padded or comma entry."],
@@ -278,10 +279,22 @@ describe("parseProfileDocument", () => {
     expect(parseProfileDocument(flag(true, entry({ env: {}, envProviders: [] }))).ok).toBe(true);
   });
 
+  it("rejects a huge malformed list without one schema issue per entry", () => {
+    const big = Array.from({ length: 130_000 }, () => 1);
+    const text = doc([{ id: "a", name: "A", env: {}, envProviders: big }], { includesEnv: true });
+    const issues = vi.spyOn(ProfileSchema, "safeParse");
+    expect(errorsOf(text)).toEqual(["Profile 1: envProviders is not valid."]);
+    expect(issues).not.toHaveBeenCalled();
+    issues.mockRestore();
+    expect(errorsOf(doc([{ id: "a", name: "A", env: { K: 1 }, envProviders: [] }], { includesEnv: true }))).toEqual([
+      "Profile 1: env is not valid.",
+    ]);
+  });
+
   it("rejects env values the editor cannot keep, and keeps accepted ones editor-stable", () => {
     const withValue = (value: string) =>
       doc([{ id: "a", name: "A", env: { K: value }, envProviders: [] }], { includesEnv: true });
-    for (const value of ["a\nb", "a\rb", " lead", "trail ", "\tx"]) {
+    for (const value of ["a\nb", "a\rb", "abc\u0000def", " lead", "trail ", "\tx"]) {
       expect(errorsOf(withValue(value))[0]).toMatch(/^Profile 1: an environment value has a line break/);
     }
     for (const value of ["", "a=b", "# not a comment", "q\"uo'te", "ünï", "a b"]) {

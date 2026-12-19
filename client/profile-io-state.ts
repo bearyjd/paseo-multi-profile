@@ -221,19 +221,13 @@ export function listChangeAction(previous: string | null, next: string | null): 
   return previous !== next ? { type: "listChanged" } : null;
 }
 
-/** Runs a settings reload; the message to show when it fails, else null. Never rejects. */
-export async function retryReload(reload: () => Promise<void>): Promise<string | null> {
-  try {
-    await reload();
-    return null;
-  } catch {
-    return "Could not reload the profile settings. Check the connection and try again.";
-  }
-}
-
 /** What the unreadable-settings screen should say about a kept import, or null. */
-export function unavailableNotes(state: ProfileIoState): string[] {
+export function unavailableNotes(state: ProfileIoState, settingsStatus: string): string[] {
   const notes: string[] = [];
+  // reload() can resolve normally while the settings land in the error state, so the state decides.
+  if (settingsStatus === "error") {
+    notes.push("Could not reload the profile settings. Check the connection and try again.");
+  }
   if (state.applyError) notes.push(state.applyError);
   if (state.importText.trim() !== "") {
     notes.push("Your pasted import text is kept and comes back when the profiles can be read again.");
