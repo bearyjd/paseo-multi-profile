@@ -230,3 +230,9 @@ Considered and rejected: none; every finding was confirmed against the code or t
 4. Low, `setTemporary` removal went unnoticed: accepted; the header test asserts it sits inside the temporary branch before the return.
 5. Low, clear buttons and Escape untested: accepted in the same limited way; the test pins both buttons, Escape and the `clearFilter` body (empty text, refocus).
 
+Codex review of the branch:
+
+13. High, armed archive survives a deleted active profile: accepted. Verified: `resolveActive` falls back to All without a tap, so `choose` never ran and the row kept its confirmation. An effect on the resolved `active` now bumps the reset token; source test added (fails without it).
+14. Medium, unbounded sticky error container: accepted. The error list sits in a `ScrollView` with `maxHeight: 160` and `nestedScrollEnabled`; source test added (fails without it).
+15. Medium, tests do not prove `runOperation` uses the persistent ref: accepted as a test gap (production already passes `inFlight.current`). The test now asserts the ref declaration, `inFlight: inFlight.current` and no `inFlight: new Set`.
+16. Low, footer live region and status role untested: accepted; test asserts both on the footer.

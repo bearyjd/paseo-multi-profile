@@ -732,6 +732,10 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   useEffect(() => {
     setTemporary((state) => reconcileTemporary(state, { text, active }));
   }, [text, active]);
+  // The resolved chip can change without a tap (a profile deleted elsewhere), so disarm rows then too.
+  useEffect(() => {
+    setResetToken((count) => count + 1);
+  }, [active]);
 
   if (profileState.status !== "ready" || activeState.status !== "ready") {
     return (
@@ -807,7 +811,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
       {/* Sticky and first, so a failure stays in view however far the list is scrolled. */}
       <View style={{ backgroundColor: theme.colors.surface0 }}>
-  {[...operationErrors].map(([errorKey, message]) => (
+        <ScrollView nestedScrollEnabled style={{ maxHeight: 160 }}>
+          {[...operationErrors].map(([errorKey, message]) => (
             <View key={errorKey} style={{ flexDirection: "row", alignItems: "center", paddingLeft: 12 }}>
               <Text
                 accessibilityLiveRegion="polite"
@@ -826,6 +831,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
               </Pressable>
             </View>
           ))}
+        </ScrollView>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 12 }}>
         <Chip label="All" selected={active === ALL_PROFILES} onPress={() => choose(ALL_PROFILES)} theme={theme} />

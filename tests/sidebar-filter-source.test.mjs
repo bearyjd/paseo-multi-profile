@@ -63,6 +63,9 @@ describe("sidebar filter sources", () => {
   });
   it("runs every row operation through the view-level guard and keeps no row-local busy state", () => {
     expect(view).toContain("runGuarded({");
+    expect(view).toContain("const inFlight = useRef(new Set<string>());");
+    expect(body(view, "runOperation")).toContain("inFlight: inFlight.current,");
+    expect(body(view, "runOperation")).not.toMatch(/inFlight: new Set/);
     expect(view).not.toMatch(/setPinning|assignProfile\(paseo[^)]*\)\s*;\s*\n\s*setOpen/);
     const rows = view.match(/<WorkspaceRow\b[\s\S]*?\/>/g) ?? [];
     expect(rows).toHaveLength(2);
@@ -75,6 +78,17 @@ describe("sidebar filter sources", () => {
     expect(view).toMatch(/role="alert"/);
     expect(view).toContain("accessibilityLabel={`Dismiss error: ${message}`}");
     expect(view).not.toContain("(tap to dismiss)");
+  });
+  it("keeps the footer live region for Android and the status role for desktop", () => {
+    expect(view).toMatch(/<Text accessibilityLiveRegion="polite" role="status"[^>]*>\s*\{footer\}/);
+  });
+  it("bounds the pinned error list so it cannot cover the viewport", () => {
+    const at = view.indexOf("operationErrors].map(");
+    const before = view.slice(Math.max(0, at - 200), at);
+    expect(before).toMatch(/<ScrollView nestedScrollEnabled style=\{\{ maxHeight: \d+ \}\}>/);
+  });
+  it("disarms rows whenever the resolved active chip changes, not only on a tap", () => {
+    expect(view).toMatch(/useEffect\(\(\) => \{\s*setResetToken\(\(count\) => count \+ 1\);\s*\}, \[active\]\);/);
   });
   it("announces on the count and empty state, not the echoed text", () => {
     expect(view).toContain("announcementSignature(filtering, shown, empty)");
