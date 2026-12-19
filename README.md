@@ -10,6 +10,7 @@ A [Paseo](https://paseo.sh) plugin that separates workspaces into profiles (for 
 - **New workspace field**: pick the profile at creation; it defaults to the one your device is viewing, and there is a "No profile" option.
 - **Move workspaces** between profiles, or archive them, from the sidebar view (right click or long press).
 - **Profiles screen**: add, rename, remove and reorder profiles, and assign workspaces from a list (works on phones). Home and Work exist by default.
+- **Back up and move profiles**: on the Profiles screen, Export copies your profiles as text and Import checks pasted text, then applies it as Merge or Replace in one save, or not at all. Environment values are left out of an export unless you switch them on (the text then holds them in plain text). Import asks first when it would overwrite or delete environment values. Workspace labels and device settings are not changed.
 - **Optional env separation**: per-profile environment variables (e.g. a separate API key) injected into agents opened in that profile's workspaces, optionally limited to listed providers. Changes apply the next time an agent session opens.
 - **Privacy**: the plugin sends nothing to any other service and downloads nothing.
 
