@@ -31,11 +31,17 @@ export function assignProfileQueued(
 ): Promise<void> {
   return lock(hostId, key, async () => {
     let live = labels;
-    try {
-      const fresh = await handle.refresh?.();
-      if (fresh) live = fresh.labels ?? [];
-    } catch {
-      // Keep the labels the caller saw; the edit is still add first, then remove.
+    if (handle.refresh) {
+      // A failed or empty read stops the edit: the labels the caller saw may predate a run that
+      // was ahead in the queue, and a write planned from them could undo it.
+      let fresh: { labels?: readonly string[] } | null;
+      try {
+        fresh = await handle.refresh();
+      } catch {
+        throw new Error("Could not read this workspace's current profile; nothing was changed. Try again.");
+      }
+      if (!fresh) throw new Error("This workspace no longer exists.");
+      live = fresh.labels ?? [];
     }
     await assignProfile(handle, live, next);
   });

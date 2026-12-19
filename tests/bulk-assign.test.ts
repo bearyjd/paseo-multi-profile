@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { assignProfile } from "../client/assign";
+import { assignProfile, assignProfileQueued } from "../client/assign";
 import {
   type BulkOutcome,
   type Item,
@@ -14,13 +14,18 @@ import {
   summarizeBulk,
   toggleKey,
   toggleProject,
+  doneAction,
   undoPlan,
 } from "../client/bulk-assign";
 import {
   getHostState,
   isProfileBusy,
   lock,
+  profileStatus,
+  publishProfiles,
   resetAssignState,
+  setSession,
+  withdrawProfiles,
   tryBeginRun,
 } from "../client/assign-lock";
 import { assignmentPlan, profileLabel, profileLabelsOf } from "../shared/profiles";
@@ -80,7 +85,7 @@ class FakeHost {
           this.inFlight--;
         }
       },
-      profileExists: (id) => this.existing.has(id),
+      profileStatus: (id) => (this.existing.has(id) ? "present" : "removed"),
       lock: (key, fn) => lock(this.hostId, key, fn),
     };
   }
@@ -283,7 +288,7 @@ describe("failure injection", () => {
       const names = new Map([["home", "Home"], ["work", "Work"], ["travel", "Travel"]]);
       const [o] = await run(host, [a], assignTo("travel"), { nameOf: (id: string) => names.get(id) ?? id });
       if (mode === "reject-before") {
-        expect(o.reason).toMatch(/^now has Work; press again to fix$/);
+        expect(o.reason).toMatch(/^now has Work, Travel; press again to fix$/);
       } else {
         expect(o.status).toBe("failed");
       }
@@ -390,13 +395,19 @@ describe("concurrent writers and ordering", () => {
     };
     const bulk = runBulkAssign({ hostId: "h1", items: [a], target: assignTo("work"), io, retryDelayMs: 0, guard: false });
     await tick(1);
-    const handle = { setLabel: (label: string, o: { assigned: boolean }) => io.write(a, label, o.assigned) };
-    const side = lock("h1", "a", () => assignProfile(handle, host.labels.get("a")!, "travel"));
+    const handle = {
+      setLabel: (label: string, o: { assigned: boolean }) => io.write(a, label, o.assigned),
+      refresh: async () => ({ labels: (await io.readLabels(a)) ?? [] }),
+    };
+    // The sidebar still holds the labels it saw before the bulk run ([Home]); the live read decides.
+    const side = assignProfileQueued("h1", "a", handle, [L("home")], "travel");
     await Promise.all([bulk, side]);
     const firstSide = events.indexOf(`start ${L("travel")}`);
     const lastBulk = events.lastIndexOf(`end ${L("home")}`);
     expect(firstSide).toBeGreaterThan(lastBulk);
+    // Planned from the live [Work], not the stale [Home]: Work is removed, Home is not touched again.
     expect(host.labels.get("a")).toEqual([L("travel")]);
+    expect(host.calls.filter((c) => c.label === L("home") && !c.assigned)).toHaveLength(1);
   });
 });
 
@@ -406,9 +417,9 @@ describe("revalidation and host scope", () => {
     const items = ["a", "b", "c", "d"].map((k) => host.add(k, []));
     const io = host.io();
     let seen = 0;
-    io.profileExists = (id) => {
+    io.profileStatus = (id) => {
       seen++;
-      return seen <= 2 && host.existing.has(id);
+      return seen <= 2 && host.existing.has(id) ? "present" : "removed";
     };
     const outcomes = await runBulkAssign({ hostId: "h1", items, target: assignTo("work"), io, concurrency: 1, retryDelayMs: 0, guard: false });
     expect(outcomes!.map((o) => o.status)).toEqual(["assigned", "assigned", "failed", "failed"]);
@@ -446,6 +457,62 @@ describe("revalidation and host scope", () => {
     expect(one.labels.get("a")).toEqual([L("home")]);
     expect(two.labels.get("a")).toEqual([L("work")]);
     expect(one.calls.every((c) => c.label === L("home"))).toBe(true);
+  });
+  it("one workspace key on two hosts does not serialize across hosts", async () => {
+    let releaseOne!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseOne = resolve));
+    const order: string[] = [];
+    const first = lock("h1", "same", async () => {
+      order.push("h1 start");
+      await gate;
+      order.push("h1 end");
+    });
+    const second = lock("h2", "same", async () => {
+      order.push("h2 ran");
+    });
+    await second;
+    expect(order).toEqual(["h1 start", "h2 ran"]);
+    const third = lock("h1", "same", async () => {
+      order.push("h1 second");
+    });
+    releaseOne();
+    await Promise.all([first, third]);
+    expect(order).toEqual(["h1 start", "h2 ran", "h1 end", "h1 second"]);
+  });
+  it("reads the profile list live and stops writing after the screen is gone", async () => {
+    const host = new FakeHost();
+    host.writeDelay = 2;
+    const items = ["a", "b", "c", "d"].map((k) => host.add(k, []));
+    publishProfiles("h1", ["work", "home"]);
+    expect(profileStatus("h1", "work")).toBe("present");
+    expect(profileStatus("h2", "work")).toBe("unknown");
+    const io = host.io();
+    io.profileStatus = (id) => profileStatus("h1", id);
+    const p = runBulkAssign({ hostId: "h1", items, target: assignTo("work"), io, concurrency: 1, retryDelayMs: 0 });
+    await tick(3);
+    // The screen unmounts mid-run, then the profile is deleted elsewhere: nothing keeps the list current.
+    withdrawProfiles("h1");
+    const outcomes = (await p)!;
+    const done = outcomes.filter((o) => o.status === "assigned").length;
+    expect(done).toBeLessThan(4);
+    for (const o of outcomes.filter((o) => o.status === "failed")) {
+      expect(o.reason).toMatch(/could not check the profile list/);
+      expect(host.labels.get(o.key)).toEqual([]);
+    }
+  });
+  it("a profile deleted on the screen stops the queued workspaces", async () => {
+    const host = new FakeHost();
+    host.writeDelay = 2;
+    const items = ["a", "b", "c", "d"].map((k) => host.add(k, []));
+    publishProfiles("h1", ["work"]);
+    const io = host.io();
+    io.profileStatus = (id) => profileStatus("h1", id);
+    const p = runBulkAssign({ hostId: "h1", items, target: assignTo("work"), io, concurrency: 1, retryDelayMs: 0 });
+    await tick(3);
+    publishProfiles("h1", []);
+    const outcomes = (await p)!;
+    expect(outcomes.at(-1)).toMatchObject({ status: "failed", reason: "profile was removed" });
+    expect(host.labels.get("d")).toEqual([]);
   });
 });
 
@@ -557,7 +624,13 @@ describe("undo", () => {
         const [o] = await run(h, plan.items, plan.target);
         const observed = profileSet(h.labels.get("a")!);
         if (o.status === "assigned") expect(sameSet(observed, [L("home"), L("travel")])).toBe(true);
-        else expect(o.reason).toBeTruthy();
+        else {
+          expect(o.reason).toBeTruthy();
+          // No memberships are lost, and "undone" is only claimed when the workspace is back where it was.
+          expect(observed.size).toBeGreaterThan(0);
+          if (o.reason === "change undone") expect(sameSet(observed, [L("work")])).toBe(true);
+          if (o.reason?.startsWith("no change")) expect(sameSet(observed, [L("work")])).toBe(true);
+        }
       }
     }
   });
@@ -637,5 +710,122 @@ describe("messages", () => {
     expect(currentProfileText([L("gone")], known)).toBe("No profile");
     expect(currentProfileText([], known)).toBe("No profile");
     expect(currentProfileText([L("home"), L("work")], known)).toBe("Home (2 labels)");
+  });
+});
+
+describe("rollback never touches another device's labels", () => {
+  it("assign Work over Home while another device adds Travel keeps Travel", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("home")]);
+    // Our add of Work lands, then Travel appears, then our removal of Home is rejected.
+    host.externalWrites = [{ atCall: 0, fn: (h) => h.labels.set("a", [...h.labels.get("a")!, L("travel")]) }];
+    host.faults = [{ at: 1, mode: "reject-before" }];
+    const [o] = await run(host, [a], assignTo("work"));
+    expect(o.status).toBe("failed");
+    expect(sameSet(profileSet(host.labels.get("a")!), [L("home"), L("travel")])).toBe(true);
+    expect(o.reason).toBe("another device changed this workspace; press again");
+  });
+  it("a failed restoring add stops the removals", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("home"), L("travel")]);
+    const plan = undoPlan(await run(host, [a], assignTo("work")));
+    const base = host.calls.length;
+    // Undo: add Home lands, then another device removes Work; add Travel is rejected; the
+    // rollback wants Work back, that add is rejected too, and must not be followed by removing Home.
+    host.externalWrites = [{ atCall: base, fn: (h) => h.labels.set("a", h.labels.get("a")!.filter((l) => l !== L("work"))) }];
+    host.faults = [{ at: base + 1, mode: "reject-before" }, { at: base + 2, mode: "reject-before" }];
+    const [o] = await run(host, plan.items, plan.target);
+    expect(o.status).toBe("failed");
+    expect(host.labels.get("a")).toEqual([L("home")]);
+    expect(host.calls.slice(base).filter((c) => !c.assigned)).toHaveLength(0);
+  });
+  it("rollback restoring adds that fail leave the workspace with a profile", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("home")]);
+    // Add Work lands; removal of Home applied (ack lost); then the rollback add of Home is rejected.
+    host.faults = [
+      { at: 1, mode: "reject-after" },
+      { at: 2, mode: "reject-before" },
+    ];
+    const [o] = await run(host, [a], assignTo("work"));
+    // Observed [Work] equals the target, so this is success and no rollback is attempted at all.
+    expect(o.status).toBe("assigned");
+    expect(host.labels.get("a")).toEqual([L("work")]);
+    const b = host.add("b", [L("home")]);
+    const base = host.calls.length;
+    host.faults = [
+      { at: base + 1, mode: "reject-before" }, // removing Home fails
+      { at: base + 2, mode: "reject-before" }, // (rollback add not needed) removal of Work would fail too
+    ];
+    const [p] = await run(host, [b], assignTo("work"));
+    expect(p.status).toBe("failed");
+    expect(profileSet(host.labels.get("b")!).size).toBeGreaterThan(0);
+  });
+});
+
+describe("assignProfileQueued reads live labels or does nothing", () => {
+  const handleFor = (host: FakeHost, it: Item, refresh: (() => Promise<{ labels?: readonly string[] } | null>) | undefined) => ({
+    setLabel: (label: string, o: { assigned: boolean }) => host.io().write(it, label, o.assigned),
+    refresh,
+  });
+  it("a failed refresh writes nothing and rejects", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("work")]);
+    const handle = handleFor(host, a, async () => {
+      throw new Error("offline");
+    });
+    await expect(assignProfileQueued("h1", "a", handle, [L("home")], "travel")).rejects.toThrow(/nothing was changed/);
+    expect(host.calls).toHaveLength(0);
+  });
+  it("a missing workspace writes nothing and rejects", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", []);
+    const handle = handleFor(host, a, async () => null);
+    await expect(assignProfileQueued("h1", "a", handle, [], "travel")).rejects.toThrow(/no longer exists/);
+    expect(host.calls).toHaveLength(0);
+  });
+  it("a handle without refresh uses the labels given", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("home")]);
+    await assignProfileQueued("h1", "a", handleFor(host, a, undefined), [L("home")], "travel");
+    expect(host.labels.get("a")).toEqual([L("travel")]);
+  });
+});
+
+describe("undo of failed workspaces and Done", () => {
+  it("offers Undo for a failed clear that removed one of two labels", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("home"), L("work")]);
+    host.faults = [{ at: 1, mode: "reject-before" }];
+    const outcomes = await run(host, [a], clear);
+    expect(outcomes[0].status).toBe("failed");
+    expect(host.labels.get("a")).toEqual([L("work")]);
+    const plan = undoPlan(outcomes);
+    expect(plan.items.map((i) => i.key)).toEqual(["a"]);
+    const restored = await run(host, plan.items, plan.target);
+    expect(restored[0].status).toBe("assigned");
+    expect(sameSet(host.labels.get("a")!, [L("home"), L("work")])).toBe(true);
+  });
+  it("does not offer Undo for failures that changed nothing", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("home")]);
+    host.faults = [{ at: 0, mode: "reject-before" }];
+    expect(undoPlan(await run(host, [a], assignTo("work"))).items).toHaveLength(0);
+  });
+  it("Done is blocked while running and asks before dropping an Undo record", () => {
+    expect(doneAction({ running: true, hasUndo: true }, true)).toBe("blocked");
+    expect(doneAction({ running: false, hasUndo: true }, false)).toBe("confirm");
+    expect(doneAction({ running: false, hasUndo: true }, true)).toBe("leave");
+    expect(doneAction({ running: false, hasUndo: false }, false)).toBe("leave");
+  });
+  it("the retry selection travels with the result record, not with a screen", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", []);
+    const b = host.add("b", []);
+    host.faults = [{ at: 0, mode: "reject-before" }];
+    const outcomes = await run(host, [a, b], assignTo("work"), { concurrency: 1 });
+    const retryKeys = outcomes.filter((o) => o.status === "failed").map((o) => o.key);
+    setSession("h1", { result: { target: assignTo("work"), profileName: "Work", outcomes, retryKeys }, undo: null });
+    expect(getHostState("h1").result?.retryKeys).toEqual(["a"]);
   });
 });

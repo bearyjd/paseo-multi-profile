@@ -24,6 +24,31 @@ export function lock<T>(hostId: string, key: string, fn: () => Promise<T>): Prom
   return result;
 }
 
+const knownProfiles = new Map<string, ReadonlySet<string>>();
+
+/**
+ * The profile ids the Profiles screen last saw for the host. Per device, in memory. Only a mounted
+ * screen can read the profile settings, so the screen publishes them and withdraws them when it
+ * goes away. A run reads this at each workspace's turn: a deletion seen on the screen stops the
+ * remaining writes, and once the screen is gone the answer is "unknown" and the remaining
+ * workspaces are not written, rather than trusting a list that nothing keeps current.
+ */
+export function publishProfiles(hostId: string, ids: Iterable<string>): void {
+  knownProfiles.set(hostId, new Set(ids));
+}
+
+export function withdrawProfiles(hostId: string): void {
+  knownProfiles.delete(hostId);
+}
+
+export type ProfileStatus = "present" | "removed" | "unknown";
+
+export function profileStatus(hostId: string, id: string): ProfileStatus {
+  const ids = knownProfiles.get(hostId);
+  if (!ids) return "unknown";
+  return ids.has(id) ? "present" : "removed";
+}
+
 export type ActiveRun = { target: Target; total: number; done: number };
 
 export type UndoRecord = { label: string; outcomes: readonly BulkOutcome[] };
@@ -31,6 +56,8 @@ export type ResultRecord = {
   target: Target;
   profileName: string;
   outcomes: readonly BulkOutcome[];
+  /** Workspace keys that failed and stay selected for a retry. */
+  retryKeys: readonly string[];
 };
 
 /** What the screen shows for one host: the running assignment, the last result and the undo record. */
@@ -92,5 +119,6 @@ export function isProfileBusy(hostId: string, profileId: string): boolean {
 export function resetAssignState(): void {
   chains.clear();
   states.clear();
+  knownProfiles.clear();
   for (const listener of [...listeners]) listener();
 }

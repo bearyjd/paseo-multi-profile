@@ -2,17 +2,17 @@ import {
   type PluginScreenProps,
   type WorkspaceRef,
   usePaseo,
-  useHosts,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   type BulkOutcome,
   type Item,
   type Target,
   currentProfileText,
+  doneAction,
   profileDisplayNames,
   projectFullySelected,
   pruneSelection,
@@ -22,22 +22,37 @@ import {
   toggleProject,
   undoPlan,
 } from "./bulk-assign";
-import { getHostState, lock, setSession, subscribe } from "./assign-lock";
+import {
+  type ResultRecord,
+  getHostState,
+  lock,
+  profileStatus,
+  publishProfiles,
+  setSession,
+  subscribe,
+  withdrawProfiles,
+} from "./assign-lock";
 import { type Profile, profileLabelsOf } from "../shared/profiles";
 
 type Theme = PluginScreenProps["theme"];
 
 const MIN_TARGET = 44;
 
+const NO_PROFILES: readonly Profile[] = [];
+const hostKey = (hostId: string, key: string) => `${hostId}\u0000${key}`;
+type Focusable = { focus?: () => void };
+
 /**
- * Select mode of the Assign workspaces card. State here is per device and in memory: select mode,
- * the chosen host and the selection belong to this screen visit; the run, the last result and the
- * undo record are kept per host in assign-lock.ts for the app session. Nothing is saved to settings.
+ * Select mode of the Assign workspaces card. It acts on the host this screen belongs to
+ * (`host.id` of the screen props), because that is the host whose profile settings the screen
+ * shows: profile ids and their environments are per host. State here is per device and in memory:
+ * select mode and the selection belong to this screen visit; the run, the last result (with the
+ * workspaces to retry) and the undo record are kept per host in assign-lock.ts for the app
+ * session. Nothing is saved to settings. `profiles` is null while the settings are not readable.
  */
-export function useBulkAssign(profiles: readonly Profile[]) {
+export function useBulkAssign(profiles: readonly Profile[] | null, hostId: string) {
   const paseo = usePaseo();
   const toast = useToast();
-  const hosts = useHosts();
   const workspaceGroups = useWorkspaces({
     where: (workspace) => !workspace.background,
     groupBy: (workspace) => ({ key: workspace.ref.key, title: workspace.title ?? workspace.name }),
@@ -50,25 +65,39 @@ export function useBulkAssign(profiles: readonly Profile[]) {
   const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
 
   const [selectMode, setSelectMode] = useState(false);
-  const [hostChoice, setHostChoice] = useState<string | null>(null);
-  const [selectedRaw, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [selection, setSelection] = useState<{ hostId: string; keys: ReadonlySet<string> }>({ hostId, keys: new Set() });
+  const [confirmClearHost, setConfirmClearHost] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const latestProfiles = useRef(profiles);
-  latestProfiles.current = profiles;
+  const [mergedResult, setMergedResult] = useState<ResultRecord | null>(null);
+  const summaryRef = useRef<Focusable | null>(null);
+  const cancelRef = useRef<Focusable | null>(null);
+  const clearChipRef = useRef<Focusable | null>(null);
+  const firstChipRef = useRef<Focusable | null>(null);
+  const keepRef = useRef<Focusable | null>(null);
 
+  const list = profiles ?? NO_PROFILES;
+  const profileIds = profiles ? profiles.map((profile) => profile.id) : null;
+  const idsText = profileIds ? profileIds.join("\u0000") : null;
+  // The registry is how a run keeps seeing profile deletions after this screen is gone.
+  useEffect(() => {
+    if (idsText === null) withdrawProfiles(hostId);
+    else publishProfiles(hostId, idsText === "" ? [] : idsText.split("\u0000"));
+  }, [idsText, hostId]);
+  useEffect(() => () => withdrawProfiles(hostId), [hostId]);
+
+  // Every index is by host and key: two hosts can list the same workspace key.
   const titles = new Map<string, string>();
   for (const group of workspaceGroups) {
-    for (const reference of group.items) titles.set(reference.key, group.title ?? reference.id);
+    for (const reference of group.items) titles.set(hostKey(reference.hostId, reference.key), group.title ?? reference.id);
   }
   const labelsOf = new Map<string, string[]>();
   for (const group of labelGroups) {
     for (const reference of group.items) {
+      if (reference.hostId !== hostId) continue;
       labelsOf.set(reference.key, [...(labelsOf.get(reference.key) ?? []), String(group.key)]);
     }
   }
-  const hostIds = [...new Set(projectGroups.flatMap((group) => group.items.map((reference) => reference.hostId)))];
-  const hostId = hostChoice && hostIds.includes(hostChoice) ? hostChoice : (hostIds[0] ?? "");
   const sections = projectGroups
     .map((group) => ({
       key: group.key,
@@ -79,7 +108,7 @@ export function useBulkAssign(profiles: readonly Profile[]) {
           (reference): Item => ({
             key: reference.key,
             ref: reference,
-            title: titles.get(reference.key) ?? reference.id,
+            title: titles.get(hostKey(reference.hostId, reference.key)) ?? reference.id,
             projectKey: group.key,
             projectTitle: group.title ?? group.key,
           }),
@@ -87,16 +116,49 @@ export function useBulkAssign(profiles: readonly Profile[]) {
     }))
     .filter((section) => section.items.length > 0);
   const allItems = sections.flatMap((section) => section.items);
-  const selected = pruneSelection(selectedRaw, allItems.map((item) => item.key));
+  const selected = pruneSelection(
+    selection.hostId === hostId ? selection.keys : new Set<string>(),
+    allItems.map((item) => item.key),
+  );
+  const select = (keys: ReadonlySet<string>) => setSelection({ hostId, keys });
 
   const hostState = useSyncExternalStore(subscribe, () => getHostState(hostId));
   const running = hostState.run !== null;
-  const names = profileDisplayNames(profiles);
-  const known = new Map(profiles.map((profile) => [profile.id, names.get(profile.id) ?? profile.name]));
+  const confirmClear = confirmClearHost === hostId;
+  // A new result (also one finished while this screen was closed) puts its failed workspaces back
+  // in the selection, so the "still selected" text is true on any instance of the screen.
+  if (hostState.result !== mergedResult) {
+    setMergedResult(hostState.result);
+    if (hostState.result && hostState.result.retryKeys.length > 0) {
+      setSelection({ hostId, keys: new Set(hostState.result.retryKeys) });
+      setSelectMode(true);
+    }
+  }
+  const names = profileDisplayNames(list);
+  const known = new Map(list.map((profile) => [profile.id, names.get(profile.id) ?? profile.name]));
+
+  // Focus: Cancel when the confirm row opens, the Clear chip when it closes; the summary when a
+  // run starts (the pressed chip is about to be disabled), the first chip when it ends.
+  const wasConfirming = useRef(false);
+  useEffect(() => {
+    if (confirmClear) cancelRef.current?.focus?.();
+    else if (wasConfirming.current) clearChipRef.current?.focus?.();
+    wasConfirming.current = confirmClear;
+  }, [confirmClear]);
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    if (running) summaryRef.current?.focus?.();
+    else if (wasRunning.current) firstChipRef.current?.focus?.();
+    wasRunning.current = running;
+  }, [running]);
+  useEffect(() => {
+    if (confirmDiscard) keepRef.current?.focus?.();
+  }, [confirmDiscard]);
 
   async function execute(target: Target, items: readonly Item[], profileName: string) {
     if (items.length === 0 || getHostState(hostId).run) return;
-    setConfirmClear(false);
+    if (profileIds) publishProfiles(hostId, profileIds);
+    setConfirmClearHost(null);
     setExpanded(false);
     const total = items.length;
     toast.show(`Assigning ${total} workspaces…`);
@@ -112,7 +174,7 @@ export function useBulkAssign(profiles: readonly Profile[]) {
         write: async (item, label, assigned) => {
           await paseo.workspaces.ref(item.ref as WorkspaceRef).setLabel(label, { assigned });
         },
-        profileExists: (id) => latestProfiles.current.some((profile) => profile.id === id),
+        profileStatus: (id) => profileStatus(hostId, id),
         lock: (key, fn) => lock(hostId, key, fn),
       },
       nameOf: (id) => known.get(id) ?? id,
@@ -122,23 +184,32 @@ export function useBulkAssign(profiles: readonly Profile[]) {
     });
     if (!outcomes) return;
     const summary = summarizeBulk(outcomes, target, profileName, false);
-    const changed = outcomes.some((outcome) => outcome.status === "assigned");
     setSession(hostId, {
-      result: { target, profileName, outcomes },
-      undo: changed ? { label: summary.headline, outcomes } : null,
+      result: {
+        target,
+        profileName,
+        outcomes,
+        retryKeys: outcomes.filter((outcome) => outcome.status === "failed").map((outcome) => outcome.key),
+      },
+      undo: undoPlan(outcomes).items.length > 0 ? { label: summary.headline, outcomes } : null,
     });
-    // Failed workspaces stay selected; the others leave the selection.
-    setSelected(new Set(outcomes.filter((outcome) => outcome.status === "failed").map((outcome) => outcome.key)));
     toast.show(summary.headline);
   }
 
   const selectedItems = allItems.filter((item) => selected.has(item.key));
   const profileName = (id: string) => names.get(id) ?? id;
+  const hasUndo = hostState.undo !== null;
+
+  function leave() {
+    setSelectMode(false);
+    select(new Set());
+    setConfirmClearHost(null);
+    setConfirmDiscard(false);
+    setSession(hostId, { result: null, undo: null });
+  }
 
   return {
     hostId,
-    hosts,
-    hostIds,
     sections,
     allItems,
     selected,
@@ -147,32 +218,35 @@ export function useBulkAssign(profiles: readonly Profile[]) {
     running,
     hostState,
     confirmClear,
+    confirmDiscard,
     expanded,
     known,
     labelsOf,
+    summaryRef,
+    cancelRef,
+    clearChipRef,
+    firstChipRef,
+    keepRef,
     twoLabelCount: selectedItems.filter((item) => profileLabelsOf(labelsOf.get(item.key) ?? []).length > 1).length,
     setExpanded,
-    setConfirmClear,
-    chooseHost(next: string) {
-      if (running) return;
-      setHostChoice(next);
-      setSelected(new Set());
-      setConfirmClear(false);
-    },
+    setConfirmClear: (open: boolean) => setConfirmClearHost(open ? hostId : null),
     enter: () => setSelectMode(true),
-    leave() {
-      setSelectMode(false);
-      setSelected(new Set());
-      setConfirmClear(false);
-      setSession(hostId, { result: null, undo: null });
+    done() {
+      const action = doneAction({ running, hasUndo }, false);
+      if (action === "confirm") setConfirmDiscard(true);
+      else if (action === "leave") leave();
     },
+    discardAndLeave() {
+      if (doneAction({ running, hasUndo }, true) === "leave") leave();
+    },
+    keepUndo: () => setConfirmDiscard(false),
     toggleItem(key: string) {
-      if (!running) setSelected(toggleKey(selected, key));
+      if (!running) select(toggleKey(selected, key));
     },
     toggleProject(projectKey: string) {
-      if (!running) setSelected(toggleProject(selected, allItems, projectKey));
+      if (!running) select(toggleProject(selected, allItems, projectKey));
     },
-    clearSelection: () => setSelected(new Set()),
+    clearSelection: () => select(new Set()),
     assign: (id: string) => execute({ kind: "assign", id }, selectedItems, profileName(id)),
     clear: () => execute({ kind: "clear" }, selectedItems, ""),
     undo() {
@@ -193,6 +267,7 @@ function Chip({
   disabled,
   danger,
   onPress,
+  focusRef,
 }: {
   theme: Theme;
   label: string;
@@ -200,9 +275,11 @@ function Chip({
   disabled?: boolean;
   danger?: boolean;
   onPress(): void;
+  focusRef?: { current: Focusable | null };
 }) {
   return (
     <Pressable
+      ref={focusRef as never}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: !!disabled }}
@@ -240,49 +317,30 @@ function TextButton({ theme, label, text, disabled, onPress }: { theme: Theme; l
   );
 }
 
-/** The heading row and, in select mode, the rows with checkboxes. Replaces the per-row chips while selecting. */
+/** The heading row: Select, or Done (which asks before discarding an Undo record). */
 export function SelectHeader({ c, theme }: { c: BulkController; theme: Theme }) {
   if (c.allItems.length === 0) return null;
   return (
     <View style={{ gap: 4 }}>
-      {c.hostIds.length > 1 ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {c.hostIds.map((id) => {
-            const host = c.hosts.find((candidate) => candidate.serverId === id);
-            const offline = host ? host.status !== "online" : false;
-            const active = id === c.hostId;
-            return (
-              <Pressable
-                key={id}
-                accessibilityRole="button"
-                accessibilityLabel={`Host ${host?.label ?? id}`}
-                accessibilityState={{ selected: active, disabled: offline || c.running }}
-                disabled={offline || c.running}
-                onPress={() => c.chooseHost(id)}
-                style={{
-                  minHeight: MIN_TARGET,
-                  justifyContent: "center",
-                  paddingHorizontal: 12,
-                  borderRadius: 12,
-                  opacity: offline ? 0.4 : 1,
-                  backgroundColor: active ? theme.colors.accent : theme.colors.surface2,
-                }}
-              >
-                <Text style={{ color: active ? theme.colors.accentForeground : theme.colors.foreground, fontSize: 12 }}>
-                  {host?.label ?? id}
-                </Text>
-              </Pressable>
-            );
-          })}
+      {c.confirmDiscard ? (
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>Discard undo for the last change?</Text>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Chip theme={theme} text="Keep undo" label="Keep undo" focusRef={c.keepRef} onPress={c.keepUndo} />
+            <Chip theme={theme} text="Discard" label="Discard undo and leave select mode" danger onPress={c.discardAndLeave} />
+          </View>
         </View>
-      ) : null}
-      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-        <TextButton
-          theme={theme}
-          text={c.selectMode ? "Done" : "Select"}
-          onPress={() => (c.selectMode ? c.leave() : c.enter())}
-        />
-      </View>
+      ) : (
+        <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+          <TextButton
+            theme={theme}
+            text={c.selectMode ? "Done" : "Select"}
+            label={c.selectMode && c.running ? "Done, unavailable while an assignment is running" : undefined}
+            disabled={c.selectMode && c.running}
+            onPress={() => (c.selectMode ? c.done() : c.enter())}
+          />
+        </View>
+      )}
     </View>
   );
 }
@@ -328,10 +386,15 @@ export function SelectRows({ c, theme }: { c: BulkController; theme: Theme }) {
                   }}
                 >
                   <Text style={{ color: theme.colors.accent, fontSize: 18 }}>{checked ? "☑" : "☐"}</Text>
-                  <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.foreground, fontSize: 14 }}>
+                  <Text numberOfLines={1} style={{ flex: 1, flexShrink: 1, minWidth: 96, color: theme.colors.foreground, fontSize: 14 }}>
                     {item.title}
                   </Text>
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{current}</Text>
+                  <Text
+                    numberOfLines={1}
+                    style={{ flexShrink: 1, maxWidth: "40%", textAlign: "right", color: theme.colors.foregroundMuted, fontSize: 12 }}
+                  >
+                    {current}
+                  </Text>
                 </Pressable>
               );
             })}
@@ -425,6 +488,8 @@ export function SelectBar({
   const disabled = n === 0 || c.running;
   const run = c.hostState.run;
   const summary = run ? `Assigning ${run.done} of ${run.total}…` : `${n} selected`;
+  // The spoken label does not change with every finished workspace; completion is announced once.
+  const spoken = run ? `Assigning ${run.total} workspaces` : summary;
   return (
     <View
       onLayout={(event) => onLayoutHeight(event.nativeEvent.layout.height)}
@@ -437,9 +502,9 @@ export function SelectBar({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <Text accessibilityLiveRegion="polite" accessibilityLabel={summary} style={{ color: theme.colors.foreground, fontSize: 13 }}>
-          {summary}
-        </Text>
+        <View ref={c.summaryRef as never} accessible focusable accessibilityLabel={spoken} accessibilityLiveRegion="polite">
+          <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{summary}</Text>
+        </View>
         {n > 0 && !run ? <TextButton theme={theme} text="Clear selection" onPress={c.clearSelection} /> : null}
       </View>
       {c.confirmClear ? (
@@ -452,17 +517,18 @@ export function SelectBar({
             </Text>
           </ScrollView>
           <View style={{ flexDirection: "row", gap: 8 }}>
-            <Chip theme={theme} text="Cancel" label="Cancel" onPress={() => c.setConfirmClear(false)} />
+            <Chip theme={theme} text="Cancel" label="Cancel" focusRef={c.cancelRef} onPress={() => c.setConfirmClear(false)} />
             <Chip theme={theme} text="Clear" label={`Clear the profile of ${n} workspaces`} danger disabled={disabled} onPress={() => void c.clear()} />
           </View>
         </View>
       ) : (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 8 }}>
-          {profiles.map((profile) => {
+          {profiles.map((profile, index) => {
             const name = c.known.get(profile.id) ?? profile.name;
             return (
               <Chip
                 key={profile.id}
+                focusRef={index === 0 ? c.firstChipRef : undefined}
                 theme={theme}
                 text={name}
                 label={`Assign ${n} workspaces to ${name}`}
@@ -473,6 +539,7 @@ export function SelectBar({
           })}
           <Chip
             theme={theme}
+            focusRef={c.clearChipRef}
             text="Clear profile"
             label={`Clear the profile of ${n} workspaces`}
             disabled={disabled}

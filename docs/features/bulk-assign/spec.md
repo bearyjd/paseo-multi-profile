@@ -283,3 +283,12 @@ Reviewer findings and decisions. All 12 were checked against the code (`client/a
 10. medium, ambiguous titles and names: **Accepted.** Entries read `<project> / <title>` with ordinals if still equal, duplicate profile names get ` (<id>)`, the profile name is captured at press time, and the footer no longer names a profile (3.4). Test 36.
 11. medium, unbounded layout: **Accepted.** Bar bounded (single-line horizontal chips, truncated names), results in the scroll with 240 max height and 5-entry collapse, keyboard rule, onLayout-measured padding (6). Landscape, keyboard and large text are in the manual checklist because no native test harness exists (deferred automation, section 7).
 12. medium, accessibility on iOS, focus, targets: **Accepted.** Platform announcement strategy, explicit focus recovery, disabled-row hint, minimum 44 targets, and a VoiceOver/TalkBack/keyboard manual checklist (6, 9). Whether `AccessibilityInfo` is exported by the plugin UI is open question 6 with a toast fallback.
+
+## Review round 2 decisions
+
+- Bulk assign acts on the screen's own host (`host.id`), the host whose profile settings the screen shows; the host chooser is removed.
+- Rollback only removes labels this run added and stops at the first failed restoring add; labels added by other devices are never touched.
+- Undo is offered for any workspace whose profile labels a run changed, including failed ones. Done is disabled during a run and asks `Discard undo for the last change?` when an Undo record exists.
+- Profile deletions are seen through a per-device, in-memory list the Profiles screen publishes. Only a mounted screen can read the settings, so once the screen is gone the remaining workspaces of an assignment fail with `could not check the profile list; open Profiles and try again` and are not written (accepted limit: a run cannot finish unattended).
+- `assignProfileQueued` stops without writing when the live read fails or the workspace is gone.
+- Failed workspaces to retry are stored with the result record, so any instance of the screen selects them.

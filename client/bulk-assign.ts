@@ -41,8 +41,8 @@ export type Io = {
   /** The workspace's current labels from the host, or null when it no longer exists. Throws when unreadable. */
   readLabels(item: Item): Promise<string[] | null>;
   write(item: Item, label: string, assigned: boolean): Promise<void>;
-  /** Reads the latest profile list, not one captured when the button was pressed. */
-  profileExists(id: string): boolean;
+  /** The latest profile list, not one captured when the button was pressed. "unknown" when it cannot be read now. */
+  profileStatus(id: string): "present" | "removed" | "unknown";
   lock<T>(key: string, fn: () => Promise<T>): Promise<T>;
 };
 
@@ -114,6 +114,7 @@ export type RunOptions = {
   guard?: boolean;
 };
 
+export const PROFILES_UNKNOWN = "could not check the profile list; open Profiles and try again";
 const COULD_NOT_CONFIRM = "could not confirm the result; check this workspace and try again";
 
 /**
@@ -198,8 +199,10 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   }
   if (live === null) return failed(item, [], null, "workspace no longer exists");
   const before = unique(profileLabelsOf(live));
-  if (target.kind === "assign" && !io.profileExists(target.id)) {
-    return failed(item, before, before, "profile was removed");
+  if (target.kind === "assign") {
+    const status = io.profileStatus(target.id);
+    if (status === "removed") return failed(item, before, before, "profile was removed");
+    if (status === "unknown") return failed(item, before, before, PROFILES_UNKNOWN);
   }
   const { desired, expected } = desiredFor(target, item);
   if (expected && !sameSet(before, expected)) {
@@ -256,8 +259,12 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   const addedTarget = desired.some((label) => observed.includes(label) && !before.includes(label));
   let finalLabels = observed;
   if (target.kind !== "clear") {
+    // Put back what this run took away, then remove only what this run added. Labels another
+    // device added are never touched, and a failed restoring add stops the removals so the
+    // workspace is not left with fewer profiles than it started with.
+    const ours = desired.filter((label) => !before.includes(label));
     const restoreAdds = before.filter((label) => !observed.includes(label));
-    const restoreRemoves = observed.filter((label) => !before.includes(label));
+    const restoreRemoves = observed.filter((label) => ours.includes(label));
     for (const [label, assigned] of [
       ...restoreAdds.map((label) => [label, true] as const),
       ...restoreRemoves.map((label) => [label, false] as const),
@@ -266,6 +273,7 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
         await io.write(item, label, assigned);
       } catch {
         // The re-read below decides what state this left behind.
+        break;
       }
     }
     const again = await read();
@@ -387,12 +395,23 @@ export function summarizeBulk(
   };
 }
 
-/** The Undo run for a finished run: every workspace it changed, put back to the labels it had. */
+/**
+ * The Undo run for a finished run: every workspace whose profile labels it changed, put back to
+ * the labels it had. That includes a failed workspace that was left changed (for example one
+ * label of a clear removed and the other rejected), whenever its final labels are known.
+ */
 export function undoPlan(outcomes: readonly BulkOutcome[]): { items: Item[]; target: Target } {
-  const changed = outcomes.filter((o) => o.status === "assigned" && o.after !== null);
+  const changed = outcomes.filter((o) => o.after !== null && !sameSet(o.after, o.before));
   const entries: Record<string, { labels: string[]; expected: string[] }> = {};
   for (const o of changed) entries[o.key] = { labels: o.before, expected: o.after ?? [] };
   return { items: changed.map((o) => o.item), target: { kind: "restore", entries } };
+}
+
+/** What Done does: nothing while a run is active, ask first when an Undo record would be lost, else leave. */
+export function doneAction(state: { running: boolean; hasUndo: boolean }, confirmed: boolean): "blocked" | "confirm" | "leave" {
+  if (state.running) return "blocked";
+  if (state.hasUndo && !confirmed) return "confirm";
+  return "leave";
 }
 
 /** How the workspace's profile reads in select mode. `known` maps profile id to display name. */

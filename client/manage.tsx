@@ -139,7 +139,7 @@ function AssignRow({
   );
 }
 
-export function ManageScreen({ theme, layout }: PluginScreenProps) {
+export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   const state = useSettings(profilesSettings);
   const sidebarSettings = useSettings(recentSettings);
   const [recentLimit, setRecentLimit] = useState("");
@@ -159,7 +159,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const [typing, setTyping] = useState(false);
   const [barHeight, setBarHeight] = useState(0);
   const focusProps = { onFocus: () => setTyping(true), onBlur: () => setTyping(false) };
-  const bulk = useBulkAssign(state.status === "ready" ? state.values.profiles : NO_PROFILES);
+  const bulk = useBulkAssign(state.status === "ready" ? state.values.profiles : null, host.id);
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
   // One group per label in use; used to avoid reusing the id of a removed profile.
   const labelGroups = useWorkspaces({ groupBy: (workspace) => workspace.labels });
