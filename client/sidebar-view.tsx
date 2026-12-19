@@ -134,7 +134,7 @@ function WorkspaceRow({
   props: Props;
   indent?: number;
   showProject?: boolean;
-  /** Changes whenever the filter text changes; clears the menu and a pending archive. */
+  /** Changes whenever the filter text or the chip changes; clears the menu and a pending archive. */
   resetToken: number;
   /** True while this workspace has a move, pin or archive running; the view owns that state. */
   busy: boolean;
@@ -743,8 +743,11 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     );
   }
 
-  const choose = (next: string) =>
+  const choose = (next: string) => {
+    // Rows can survive a chip switch (same workspace, same section), so disarm menus and archives.
+    setResetToken((count) => count + 1);
     void activeState.save({ ...activeState.values, active: next }, activeState.revision);
+  };
   const context = { text, active };
   // The effect above discards a stale set after the render; until then it reads as empty.
   const filterCollapsed = reconcileTemporary(temporary, context).set;
@@ -801,7 +804,29 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
   const footer = filterSummary(shown, filtering ? shownText : null, hidden);
   const muted = { color: theme.colors.foregroundMuted, ...detailText };
   return (
-    <ScrollView keyboardShouldPersistTaps="handled">
+    <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
+      {/* Sticky and first, so a failure stays in view however far the list is scrolled. */}
+      <View style={{ backgroundColor: theme.colors.surface0 }}>
+  {[...operationErrors].map(([errorKey, message]) => (
+            <View key={errorKey} style={{ flexDirection: "row", alignItems: "center", paddingLeft: 12 }}>
+              <Text
+                accessibilityLiveRegion="polite"
+                role="alert"
+                style={{ flex: 1, color: theme.colors.statusDanger, ...detailText, paddingVertical: 12 }}
+              >
+                {message}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Dismiss error: ${message}`}
+                onPress={() => setOperationErrors((errors) => withoutOperationError(errors, errorKey))}
+                style={{ alignItems: "center", justifyContent: "center", minWidth: 44, minHeight: 44 }}
+              >
+                <Icon name="X" size={16} color={theme.colors.statusDanger} />
+              </Pressable>
+            </View>
+          ))}
+      </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 12 }}>
         <Chip label="All" selected={active === ALL_PROFILES} onPress={() => choose(ALL_PROFILES)} theme={theme} />
         <Chip label="Recent" selected={active === RECENT_WORKSPACES} onPress={() => choose(RECENT_WORKSPACES)} theme={theme} />
@@ -862,28 +887,9 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           Recent limit unavailable, showing the default.
         </Text>
       ) : null}
-      {[...operationErrors].map(([errorKey, message]) => (
-        <View key={errorKey} style={{ flexDirection: "row", alignItems: "center", paddingLeft: 12 }}>
-          <Text
-            accessibilityLiveRegion="polite"
-            role="alert"
-            style={{ flex: 1, color: theme.colors.statusDanger, ...detailText, paddingVertical: 12 }}
-          >
-            {message}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Dismiss error: ${message}`}
-            onPress={() => setOperationErrors((errors) => withoutOperationError(errors, errorKey))}
-            style={{ alignItems: "center", justifyContent: "center", minWidth: 44, minHeight: 44 }}
-          >
-            <Icon name="X" size={16} color={theme.colors.statusDanger} />
-          </Pressable>
-        </View>
-      ))}
       {workspaceList?.map((reference) => (
         <WorkspaceRow
-          key={`${active}/${reference.key}`}
+          key={reference.key}
           reference={reference}
           profiles={profiles}
           props={props}

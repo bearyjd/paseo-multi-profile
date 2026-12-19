@@ -44,6 +44,9 @@ describe("sidebar filter sources", () => {
     expect(temporary).toBeGreaterThan(-1);
     expect(returned).toBeGreaterThan(temporary);
     expect(save).toBeGreaterThan(returned);
+    const applied = handler.indexOf("setTemporary({ set: action.set, context })");
+    expect(applied).toBeGreaterThan(temporary);
+    expect(applied).toBeLessThan(returned);
   });
   it("bumps the reset token on a text change and limits by character, not code unit", () => {
     const handler = body(view, "changeText");
@@ -117,13 +120,32 @@ describe("sidebar filter sources", () => {
     expect(view).toMatch(/const again = \(\) => setRecentRetry\(\(count\) => count \+ 1\);/);
     expect(view).not.toMatch(/void recentState\.reload\(\)/);
   });
+  it("connects typed text to the displayed results", () => {
+    expect(view).toContain("const needle = normalizeFilter(text);");
+    expect(view).toContain("useWorkspaces({ where: matchWhere(needle) })");
+    expect(view).toContain("const keep = useMemo(() => (needle === null ? null : keysOf(matched)), [needle, matched]);");
+    expect(view).toContain("const filtering = needle !== null;");
+    expect(view).toContain("const empty = emptyKind(unfilteredShown, shown, needle);");
+  });
   it("wires typing to filtering and honors temporary expansion only while filtering", () => {
     expect(view).toMatch(/<TextInput[^>]*onChangeText=\{changeText\}/);
     expect(view).toMatch(/value=\{text\}/);
     expect(view).toContain("const isOpen = (key: string) => !(filtering ? filterCollapsed : collapsed).has(key);");
   });
-  it("remounts rows when the active chip changes, so an armed archive cannot carry over", () => {
-    expect(view).toMatch(/<WorkspaceRow\s+key=\{`\$\{active\}\/\$\{reference\.key\}`\}/);
+  it("disarms every row and menu when the chip changes, in tree rows as well as lists", () => {
+    const handler = body(view, "choose");
+    expect(handler).toContain("setResetToken((count) => count + 1)");
+    expect(handler).toContain("activeState.save(");
+    // Both render paths and the project header listen to that token (checked above).
+    expect(view).not.toMatch(/key=\{`\$\{active\}/);
+  });
+  it("keeps operation errors pinned above the scrolling list", () => {
+    expect(view).toContain("stickyHeaderIndices={[0]}");
+    const scroll = view.indexOf("<ScrollView");
+    const errors = view.indexOf("operationErrors]", scroll);
+    const chips = view.indexOf('label="All"', scroll);
+    expect(errors).toBeGreaterThan(scroll);
+    expect(errors).toBeLessThan(chips);
   });
   it("names the project in failures and in the dismissal label", () => {
     expect(view).toContain("failureLabel(label, workspace.projectDisplayName)");
@@ -152,5 +174,13 @@ describe("sidebar filter sources", () => {
     const at = view.indexOf('empty === "filtered"');
     const block = view.slice(at, view.indexOf("</Pressable>", at));
     expect(block).toContain("minHeight: 32");
+  });
+  it("wires both clear buttons and Escape to clearFilter, which empties the text and refocuses", () => {
+    const handler = body(view, "clearFilter");
+    expect(handler).toContain('changeText("")');
+    expect(handler).toContain("inputRef.current?.focus()");
+    const buttons = view.match(/accessibilityLabel="Clear filter"\s*onPress=\{clearFilter\}/g) ?? [];
+    expect(buttons).toHaveLength(2);
+    expect(view).toMatch(/key === "Escape"\) clearFilter\(\)/);
   });
 });

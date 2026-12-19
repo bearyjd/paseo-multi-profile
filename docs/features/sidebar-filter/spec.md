@@ -221,3 +221,12 @@ Considered and rejected: none; every finding was confirmed against the code or t
 3. Medium, failures named workspaces only by label: accepted. The failure text uses `failureLabel(label, project)` ("main in Alto") and the dismiss button's label includes the message; tests for concurrent same-named failures and a source test.
 4. Low, source tests did not pin typing or temporary expansion: accepted. Source test pins `onChangeText={changeText}`, `value={text}` and the `isOpen` expression.
 5. Low, refused-operation test ran with an empty error map: accepted. New test keeps A's error while B is pending and a second request on B is refused.
+
+### Code review of the branch (fifth pass)
+
+1. High, tree rows kept an armed archive across chip switches: accepted. The key change only covered Recent and Pinned. `choose` now bumps `resetToken`, which every row and project header already listens to; the `${active}/` key prefix was removed as redundant. Source test covers the handler and both render paths.
+2. Medium, an operation failure could sit above the viewport: accepted. The error block is the first child of the `ScrollView` and is sticky (`stickyHeaderIndices={[0]}`), so it stays in view at any scroll depth. Clearing errors when the next operation starts is unchanged (third pass, item 3). Source test pins the order.
+3. Medium, the typing test survived disabling the filter: accepted. A source test now pins `needle = normalizeFilter(text)`, the query, `keep`, `filtering` and `empty` derivations. There is no renderer in this repo, so this remains a source-level check.
+4. Low, `setTemporary` removal went unnoticed: accepted; the header test asserts it sits inside the temporary branch before the return.
+5. Low, clear buttons and Escape untested: accepted in the same limited way; the test pins both buttons, Escape and the `clearFilter` body (empty text, refocus).
+
