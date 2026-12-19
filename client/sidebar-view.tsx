@@ -33,6 +33,7 @@ import {
   emptyMessage,
   filterRefs,
   filterSections,
+  anyActive,
   filterSummary,
   headerAction,
   keysOf,
@@ -43,7 +44,11 @@ import {
   recentLimit,
   recentLimitNote,
   runGuarded,
+  shouldAnnounce,
   shouldResetRows,
+  withOperationError,
+  withoutOperationError,
+  type OperationErrors,
   type TemporaryCollapse,
 } from "./sidebar-filter";
 import {
@@ -139,7 +144,10 @@ function WorkspaceRow({
   const paseo = usePaseo();
   const [open, setOpen] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  // Counts menu openings and resets, so a slow operation cannot close or disarm a menu opened later.
+  const epoch = useRef(0);
   useEffect(() => {
+    epoch.current += 1;
     setOpen(false);
     setConfirmArchive(false);
   }, [resetToken]);
@@ -151,6 +159,7 @@ function WorkspaceRow({
   const openMenu = (event?: { preventDefault?: () => void }) => {
     event?.preventDefault?.();
     // A second right click closes the menu, and cancels a pending archive.
+    epoch.current += 1;
     if (open) setConfirmArchive(false);
     setOpen(!open);
   };
@@ -158,10 +167,11 @@ function WorkspaceRow({
   const selected = active.workspace?.key === reference.key;
 
   async function assign(next: string | null) {
+    const started = epoch.current;
     const ok = await onRun("move", label, () =>
       assignProfile(paseo.workspaces.ref(reference), labels, next),
     );
-    if (ok) setOpen(false);
+    if (ok && started === epoch.current) setOpen(false);
   }
 
   async function archive() {
@@ -169,8 +179,9 @@ function WorkspaceRow({
       setConfirmArchive(true);
       return;
     }
+    const started = epoch.current;
     const ok = await onRun("archive", label, () => paseo.workspaces.ref(reference).archive());
-    if (!ok) setConfirmArchive(false);
+    if (!ok && started === epoch.current) setConfirmArchive(false);
   }
 
   async function togglePin() {
@@ -231,10 +242,7 @@ function WorkspaceRow({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Change profile of ${workspace.title ?? workspace.name}`}
-          onPress={() => {
-            if (open) setConfirmArchive(false);
-            setOpen((value) => !value);
-          }}
+          onPress={() => openMenu()}
           style={{
             flexShrink: 0,
             marginLeft: 8,
@@ -313,6 +321,7 @@ function ProjectHeader({
   hasActiveSubagents,
   open,
   onToggle,
+  resetToken,
   props,
 }: {
   first: WorkspaceRef;
@@ -321,11 +330,16 @@ function ProjectHeader({
   hasActiveSubagents: boolean;
   open: boolean;
   onToggle(): void;
+  /** Changes whenever the filter text changes; closes the New workspace menu. */
+  resetToken: number;
   props: Props;
 }) {
   const { theme, navigation } = props;
   const project = useWorkspace(first, (workspace) => workspace.project);
   const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    setMenu(false);
+  }, [resetToken]);
   const show = (event?: { preventDefault?: () => void }) => {
     event?.preventDefault?.();
     setMenu((value) => !value);
@@ -476,14 +490,28 @@ function TreeHeader({
  * VoiceOver has no live region, so the count is announced once typing pauses. It speaks only when
  * the signature (count and empty state) changes, not whenever the echoed text does.
  */
-function FilterAnnouncer({ signature, message }: { signature: string | null; message: string }) {
+function FilterAnnouncer({
+  signature,
+  typed,
+  message,
+}: {
+  signature: string | null;
+  /** The filter text; every change restarts the pause, so announcements never cut into typing. */
+  typed: string;
+  message: string;
+}) {
   const latest = useRef(message);
   latest.current = message;
+  const spoken = useRef<string | null>(null);
   useEffect(() => {
-    if (signature === null || Platform.OS !== "ios") return;
-    const timer = setTimeout(() => AccessibilityInfo.announceForAccessibility(latest.current), 600);
+    if (signature === null) spoken.current = null;
+    if (!shouldAnnounce(spoken.current, signature) || Platform.OS !== "ios") return;
+    const timer = setTimeout(() => {
+      spoken.current = signature;
+      AccessibilityInfo.announceForAccessibility(latest.current);
+    }, 600);
     return () => clearTimeout(timer);
-  }, [signature]);
+  }, [signature, typed]);
   return null;
 }
 
@@ -500,7 +528,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
     set: new Set(),
     context: { text: "", active: "" },
   });
-  const [operationError, setOperationError] = useState<string | null>(null);
+  // Per host session, one failure per workspace key, so concurrent failures all stay visible.
+  const [operationErrors, setOperationErrors] = useState<OperationErrors>(new Map());
   // Per workspace key, owned here so a move, pin or archive stays guarded after its row unmounts.
   const inFlight = useRef(new Set<string>());
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
@@ -725,8 +754,8 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
       workspaceLabel,
       action,
       run,
-      onStart: () => setOperationError(null),
-      onError: setOperationError,
+      onStart: () => setOperationErrors((errors) => withoutOperationError(errors, key)),
+      onError: (message) => setOperationErrors((errors) => withOperationError(errors, key, message)),
       onChange: () => setBusyKeys(new Set(inFlight.current)),
     });
 
@@ -814,25 +843,25 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
           Recent limit unavailable, showing the default.
         </Text>
       ) : null}
-      {operationError ? (
-        <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 12 }}>
+      {[...operationErrors].map(([errorKey, message]) => (
+        <View key={errorKey} style={{ flexDirection: "row", alignItems: "center", paddingLeft: 12 }}>
           <Text
             accessibilityLiveRegion="polite"
             role="alert"
             style={{ flex: 1, color: theme.colors.statusDanger, ...detailText, paddingVertical: 12 }}
           >
-            {operationError}
+            {message}
           </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Dismiss error"
-            onPress={() => setOperationError(null)}
+            onPress={() => setOperationErrors((errors) => withoutOperationError(errors, errorKey))}
             style={{ alignItems: "center", justifyContent: "center", minWidth: 44, minHeight: 44 }}
           >
             <Icon name="X" size={16} color={theme.colors.statusDanger} />
           </Pressable>
         </View>
-      ) : null}
+      ))}
       {workspaceList?.map((reference) => (
         <WorkspaceRow
           key={reference.key}
@@ -856,7 +885,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
             accessibilityRole="button"
             accessibilityLabel="Clear filter"
             onPress={clearFilter}
-            style={{ alignSelf: "flex-start", paddingVertical: 4 }}
+            style={{ alignSelf: "flex-start", justifyContent: "center", minHeight: 32, paddingHorizontal: 4 }}
           >
             <Text style={{ color: theme.colors.accent, ...detailText }}>Clear filter</Text>
           </Pressable>
@@ -887,12 +916,14 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
                         first={group.items[0]}
                         label={group.title ?? bucket}
                         count={group.items.length}
-                        hasActiveSubagents={wholeProject.some((workspace) =>
-                          workspacesWithActiveSubagents.has(workspace.key) ||
-                          reportedSubagentWorkspaceKeys.has(workspace.key),
+                        hasActiveSubagents={anyActive(
+                          wholeProject,
+                          workspacesWithActiveSubagents,
+                          reportedSubagentWorkspaceKeys,
                         )}
                         open={groupOpen}
                         onToggle={() => onHeader(groupKey)}
+                        resetToken={resetToken}
                         props={props}
                       />
                       {groupOpen
@@ -920,7 +951,7 @@ export function ProfileSidebarView(props: PluginSidebarViewProps) {
       <Text accessibilityLiveRegion="polite" role="status" style={{ ...muted, padding: 12 }}>
         {footer}
       </Text>
-      <FilterAnnouncer signature={announcementSignature(filtering, shown, empty)} message={footer} />
+      <FilterAnnouncer signature={announcementSignature(filtering, shown, empty)} typed={text} message={footer} />
     </ScrollView>
   );
 }

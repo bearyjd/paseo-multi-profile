@@ -18,7 +18,7 @@ describe("sidebar filter sources", () => {
   });
   it("clears row menu and archive confirmation when the reset token changes", () => {
     expect(view).toMatch(/resetToken/);
-    expect(view).toMatch(/useEffect\(\(\) => \{\s*setOpen\(false\);\s*setConfirmArchive\(false\);\s*\}, \[resetToken\]\)/);
+    expect(view).toMatch(/useEffect\(\(\) => \{\s*epoch\.current \+= 1;\s*setOpen\(false\);\s*setConfirmArchive\(false\);\s*\}, \[resetToken\]\)/);
     expect(view).toContain("keyboardShouldPersistTaps=\"handled\"");
   });
 
@@ -64,7 +64,9 @@ describe("sidebar filter sources", () => {
     const rows = view.match(/<WorkspaceRow\b[\s\S]*?\/>/g) ?? [];
     expect(rows).toHaveLength(2);
     for (const row of rows) expect(row).toMatch(/busy=\{busyKeys\.has\(reference\.key\)\}[\s\S]*onRun=/);
-    expect(view).toContain('onStart: () => setOperationError(null)');
+    expect(view).toContain("onStart: () => setOperationErrors((errors) => withoutOperationError(errors, key))");
+    expect(view).toContain("withOperationError(errors, key, message)");
+    expect(view).not.toMatch(/useState<string \| null>\(null\)[\s\S]{0,40}operationError\b/);
   });
   it("keeps the error text separate from its dismiss button", () => {
     expect(view).toMatch(/role="alert"/);
@@ -73,6 +75,53 @@ describe("sidebar filter sources", () => {
   });
   it("announces on the count and empty state, not the echoed text", () => {
     expect(view).toContain("announcementSignature(filtering, shown, empty)");
-    expect(view).toMatch(/\}, \[signature\]\);/);
+    expect(view).toMatch(/\}, \[signature, typed\]\);/);
+    expect(view).toContain("typed={text}");
+    expect(view).toContain("shouldAnnounce(spoken.current, signature)");
+    expect(view).toContain("if (signature === null) spoken.current = null;");
+  });
+
+  it("passes the reset token to both row render paths and the project header", () => {
+    const rows = view.match(/<WorkspaceRow\b[\s\S]*?\/>/g) ?? [];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toContain("resetToken={resetToken}");
+    const header = view.match(/<ProjectHeader\b[\s\S]*?\/>/)?.[0] ?? "";
+    expect(header).toContain("resetToken={resetToken}");
+    expect(view).toMatch(/useEffect\(\(\) => \{\s*setMenu\(false\);\s*\}, \[resetToken\]\)/);
+  });
+  it("ties a move or archive completion to the menu instance it started in", () => {
+    const row = view.slice(view.indexOf("function WorkspaceRow"), view.indexOf("function ProjectHeader"));
+    expect(row).toMatch(/epoch\.current \+= 1;\s*setOpen\(false\)/);
+    expect(row).toContain("if (ok && started === epoch.current) setOpen(false)");
+    expect(row).toContain("if (!ok && started === epoch.current) setConfirmArchive(false)");
+    expect(row).not.toMatch(/setOpen\(\(value\)/);
+  });
+  it("routes archive, move and pin only through the view-level guard", () => {
+    const row = view.slice(view.indexOf("function WorkspaceRow"), view.indexOf("function ProjectHeader"));
+    for (const call of [".archive()", ".setPinned(", "assignProfile("]) {
+      const uses = row.split(call).length - 1;
+      expect(uses).toBe(1);
+      const at = row.indexOf(call);
+      const before = row.slice(Math.max(0, at - 160), at);
+      expect(before).toMatch(/onRun\(/);
+    }
+  });
+  it("renders the filtered lists, never the unfiltered ones", () => {
+    expect(view).toContain("composeList(recent, recentLimit(recentState), keep)");
+    expect(view).toContain("filterRefs(pinned, keep)");
+    expect(view).toContain("filteredSections.map(");
+    expect(view).not.toMatch(/[^d]sections\.map\(/);
+    expect(view).toContain("workspaceList?.map(");
+    expect(view).not.toMatch(/recent\.slice\(0, recentLimit\(recentState\)\)\.map|recent\.map\(/);
+  });
+  it("reads the Active badge from the whole project, not the filtered group", () => {
+    expect(view).toContain("unfilteredItems.get(group.key)");
+    expect(view).toMatch(/anyActive\(\s*wholeProject,/);
+    expect(view).not.toMatch(/group\.items\.some\(\(workspace\)/);
+  });
+  it("gives the empty-state clear button a 32 px touch target", () => {
+    const at = view.indexOf('empty === "filtered"');
+    const block = view.slice(at, view.indexOf("</Pressable>", at));
+    expect(block).toContain("minHeight: 32");
   });
 });

@@ -243,3 +243,38 @@ export function announcementSignature(
 ): string | null {
   return filtering ? `${shown}|${empty}` : null;
 }
+
+/** Outstanding failures, one per workspace key, so a second failure never hides the first. */
+export type OperationErrors = ReadonlyMap<string, string>;
+
+export function withOperationError(errors: OperationErrors, key: string, message: string): OperationErrors {
+  const next = new Map(errors);
+  next.set(key, message);
+  return next;
+}
+
+/** Drops one workspace's failure (a new operation on it started, or it was dismissed). */
+export function withoutOperationError(errors: OperationErrors, key: string): OperationErrors {
+  if (!errors.has(key)) return errors;
+  const next = new Map(errors);
+  next.delete(key);
+  return next;
+}
+
+/**
+ * True when the announcement for this signature has not been spoken yet. A null signature (no
+ * filter) is never spoken. The caller remembers the last spoken signature and resets it to null
+ * when the filter ends, so a later filter can be announced again.
+ */
+export function shouldAnnounce(lastSpoken: string | null, signature: string | null): boolean {
+  return signature !== null && signature !== lastSpoken;
+}
+
+/** True when any workspace of the list is in either activity set. */
+export function anyActive(
+  items: readonly Keyed[],
+  fromAgents: ReadonlySet<string>,
+  reported: ReadonlySet<string>,
+): boolean {
+  return items.some((item) => fromAgents.has(item.key) || reported.has(item.key));
+}

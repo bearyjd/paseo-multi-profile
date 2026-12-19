@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  anyActive,
+  shouldAnnounce,
+  withOperationError,
+  withoutOperationError,
   composeList,
   displayText,
   emptyKind,
@@ -391,5 +395,39 @@ describe("guarded row operations", () => {
 
   it("describes a non-Error cause", () => {
     expect(describeOperationError("pin", "x", "plain")).toBe("Could not pin x: plain");
+  });
+});
+
+describe("per-workspace errors", () => {
+  it("keeps one failure per workspace, so a second never hides the first", () => {
+    let errors = withOperationError(new Map(), "alto/1", "Could not move a: x");
+    errors = withOperationError(errors, "alto/2", "Could not move b: y");
+    expect([...errors.values()]).toEqual(["Could not move a: x", "Could not move b: y"]);
+  });
+  it("clears only the workspace whose operation restarted, without mutating", () => {
+    const before = withOperationError(withOperationError(new Map(), "a", "1"), "b", "2");
+    const after = withoutOperationError(before, "a");
+    expect([...after.keys()]).toEqual(["b"]);
+    expect(before.size).toBe(2);
+    expect(withoutOperationError(after, "zzz")).toBe(after);
+  });
+});
+
+describe("announcement dedupe", () => {
+  it("speaks a new signature once and never a null one", () => {
+    expect(shouldAnnounce(null, "1|none")).toBe(true);
+    expect(shouldAnnounce("1|none", "1|none")).toBe(false);
+    expect(shouldAnnounce("1|none", "2|none")).toBe(true);
+    expect(shouldAnnounce("1|none", null)).toBe(false);
+  });
+});
+
+describe("anyActive", () => {
+  it("reads agent-derived and provider-reported activity of every item given", () => {
+    const items = [{ key: "a" }, { key: "b" }];
+    expect(anyActive(items, new Set(["b"]), new Set())).toBe(true);
+    expect(anyActive(items, new Set(), new Set(["a"]))).toBe(true);
+    expect(anyActive(items, new Set(["c"]), new Set(["d"]))).toBe(false);
+    expect(anyActive([items[0]], new Set(["b"]), new Set())).toBe(false);
   });
 });
