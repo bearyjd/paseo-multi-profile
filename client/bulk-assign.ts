@@ -1,11 +1,6 @@
 import type { WorkspaceRef } from "@getpaseo/plugin/client";
-import { type ResultRecord, type RunHandle, type UndoRecord, tryBeginRun } from "./assign-lock";
-import {
-  assignmentPlan,
-  profileLabel,
-  profileLabelsOf,
-  PROFILE_LABEL_PREFIX,
-} from "../shared/profiles";
+import { type ResultRecord, type RunHandle, tryBeginRun } from "./assign-lock";
+import { assignmentPlan, profileLabel, profileLabelsOf, PROFILE_LABEL_PREFIX } from "../shared/profiles";
 
 /** Bulk profile assignment: pure orchestration with no React. The host is reached only through `Io`. */
 
@@ -18,21 +13,7 @@ export type Item = {
   projectTitle: string;
 };
 
-/** `restore` puts exact label sets back (Undo). `expected` is what the earlier run left behind. */
-export type Target =
-  | {
-      kind: "assign";
-      id: string;
-      /** Profile change count when the press happened; a profile removed or created after that is not assigned to. */
-      since?: number;
-    }
-  | { kind: "clear" }
-  | {
-      kind: "restore";
-      entries: Readonly<Record<string, { labels: readonly string[]; expected: readonly string[] }>>;
-      /** Profile change count when the run being undone started; a profile removed or created after that is not restored. */
-      since?: number;
-    };
+export type Target = { kind: "assign"; id: string } | { kind: "clear" };
 
 export type BulkOutcome = {
   key: string;
@@ -40,13 +21,6 @@ export type BulkOutcome = {
   projectTitle: string;
   status: "assigned" | "unchanged" | "failed";
   reason?: string;
-  /** Profile labels read live just before the first write. */
-  before: string[];
-  /** Profile labels observed last; null when the workspace could not be read. */
-  after: string[] | null;
-  item: Item;
-  /** True when the final labels include changes by someone else, so Undo must not touch this workspace. */
-  noUndo?: boolean;
 };
 
 export type Io = {
@@ -55,10 +29,6 @@ export type Io = {
   write(item: Item, label: string, assigned: boolean): Promise<void>;
   /** The latest profile list, not one captured when the button was pressed. "unknown" when it cannot be read now. */
   profileStatus(id: string): "present" | "removed" | "unknown";
-  /** True when the profile appeared or disappeared after the marker `since` (see `profileEpoch`): the id may now be another profile. */
-  profileChangedSince?(id: string, since: number): boolean;
-  /** True while the profile is being removed, so a restoring add must not bring its label back. */
-  profileRemoving?(id: string): boolean;
   lock<T>(key: string, fn: () => Promise<T>): Promise<T>;
 };
 
@@ -105,12 +75,6 @@ export function pruneSelection(selected: ReadonlySet<string>, listed: Iterable<s
 
 // ---- the runner ----
 
-const sameSet = (a: readonly string[], b: readonly string[]) => {
-  const left = new Set(a);
-  const right = new Set(b);
-  return left.size === right.size && [...left].every((value) => right.has(value));
-};
-
 const sameSeq = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 
 const unique = (labels: readonly string[]) => [...new Set(labels)];
@@ -126,22 +90,23 @@ export type RunOptions = {
   onProgress?(done: number, total: number): void;
   /** Profile name for messages that name observed profiles; defaults to the id. */
   nameOf?(id: string): string;
-  /** Wait before the single retry of a read that failed while settling. */
+  /** Wait before the single retry of a read that failed while verifying. */
   retryDelayMs?: number;
-  /** What to store in the host state in the same update that ends the run, so no render sees the run over and the result missing. */
-  settle?(outcomes: BulkOutcome[]): { result?: ResultRecord | null; undo?: UndoRecord | null };
+  /** The result to store in the host state in the same update that ends the run, so no render sees the run over and the result missing. */
+  settle?(outcomes: BulkOutcome[]): ResultRecord | null;
   /** Refuse to start while a run is active on the host (default). Tests of the lock turn it off. */
   guard?: boolean;
 };
 
 export const PROFILES_UNKNOWN = "could not check the profile list; open Profiles and try again";
-const PROFILE_CHANGED = "profile was removed or created again";
 const COULD_NOT_CONFIRM = "could not confirm the result; check this workspace and try again";
 
 /**
  * Makes every item belong to the target. Per workspace, under the shared lock: read the live
- * labels, write, then re-read and judge by what the host now holds. A rejected call never decides
- * the outcome, because the host may have applied it before the connection dropped.
+ * labels, write (the new label first, then the removals), then re-read and judge by what the host
+ * now holds. A rejected call never decides the outcome, because the host may have applied it
+ * before the connection dropped. Nothing is rolled back: a workspace left in a state that is
+ * neither the target nor what it had is reported as failed with the labels it now has.
  * Returns null when another run is active on the host.
  */
 export async function runBulkAssign(options: RunOptions): Promise<BulkOutcome[] | null> {
@@ -159,7 +124,7 @@ export async function runBulkAssign(options: RunOptions): Promise<BulkOutcome[] 
       const index = next++;
       const item = items[index];
       outcomes[index] = await io.lock(item.key, () => processOne(item, options)).catch(
-        (cause): BulkOutcome => failed(item, [], null, errorText(cause)),
+        (cause): BulkOutcome => outcome(item, "failed", errorText(cause)),
       );
       done++;
       handle?.progress(done);
@@ -177,125 +142,49 @@ export async function runBulkAssign(options: RunOptions): Promise<BulkOutcome[] 
   return outcomes;
 }
 
-function failed(item: Item, before: string[], after: string[] | null, reason: string, noUndo = false): BulkOutcome {
-  return {
-    key: item.key,
-    title: item.title,
-    projectTitle: item.projectTitle,
-    status: "failed",
-    reason,
-    before,
-    after,
-    item,
-    ...(noUndo ? { noUndo: true } : {}),
-  };
-}
-
-function succeeded(item: Item, status: "assigned" | "unchanged", before: string[], after: string[], noUndo = false): BulkOutcome {
+function outcome(item: Item, status: BulkOutcome["status"], reason?: string): BulkOutcome {
   return {
     key: item.key,
     title: item.title,
     projectTitle: item.projectTitle,
     status,
-    before,
-    after,
-    item,
-    ...(noUndo ? { noUndo: true } : {}),
+    ...(reason === undefined ? {} : { reason }),
   };
-}
-
-/** The profile labels the workspace must end with, and the edits to get there from `live`. */
-function desiredFor(target: Target, item: Item): { desired: string[]; expected: readonly string[] | null } {
-  if (target.kind === "assign") return { desired: [profileLabel(target.id)], expected: null };
-  if (target.kind === "clear") return { desired: [], expected: null };
-  const entry = target.entries[item.key];
-  return { desired: unique(entry?.labels ?? []), expected: entry?.expected ?? [] };
-}
-
-function planFor(target: Target, live: readonly string[], desired: readonly string[]): { add: string[]; remove: string[] } {
-  if (target.kind === "assign") {
-    const plan = assignmentPlan(live, target.id);
-    return { add: plan.add ? [plan.add] : [], remove: plan.remove };
-  }
-  if (target.kind === "clear") return { add: [], remove: assignmentPlan(live, null).remove };
-  // Restore the exact sequence: the first profile label is the workspace's profile, so labels
-  // past the first mismatch are removed and put back in order.
-  const current = unique(profileLabelsOf(live));
-  let keep = 0;
-  while (keep < current.length && keep < desired.length && current[keep] === desired[keep]) keep++;
-  return { add: desired.slice(keep), remove: current.slice(keep) };
 }
 
 async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome> {
   const { io, target } = options;
   const retryDelay = options.retryDelayMs ?? 500;
   const nameOf = options.nameOf ?? ((id: string) => id);
-  const names = (labels: readonly string[]) =>
-    labels.map((label) => nameOf(label.slice(PROFILE_LABEL_PREFIX.length))).join(", ");
+  const fail = (reason: string) => outcome(item, "failed", reason);
 
   // 1. Live read, inside the lock.
   let live: string[] | null;
   try {
     live = await io.readLabels(item);
   } catch {
-    return failed(item, [], null, COULD_NOT_CONFIRM);
+    return fail(COULD_NOT_CONFIRM);
   }
-  if (live === null) return failed(item, [], null, "workspace no longer exists");
+  if (live === null) return fail("workspace no longer exists");
   const before = unique(profileLabelsOf(live));
   if (target.kind === "assign") {
     const status = io.profileStatus(target.id);
-    if (status === "removed") return failed(item, before, before, "profile was removed");
-    if (status === "unknown") return failed(item, before, before, PROFILES_UNKNOWN);
-    // The id may now mean another profile, deleted and created again with other settings.
-    if (target.since !== undefined && io.profileChangedSince?.(target.id, target.since)) {
-      return failed(item, before, before, PROFILE_CHANGED);
-    }
+    if (status === "removed") return fail("profile was removed");
+    if (status === "unknown") return fail(PROFILES_UNKNOWN);
   }
-  const { desired, expected } = desiredFor(target, item);
-  if (expected && !sameSeq(before, expected)) {
-    return failed(item, before, before, "changed since; left as is");
-  }
-  const plan = planFor(target, live, desired);
-  // A restoring add must not point at a profile that was removed or created (maybe under a reused
-  // id) since the run. A label whose profile was already gone before the run is restored as it was.
-  const since = target.kind === "clear" ? undefined : target.since;
-  const addBlock = (label: string): string | null => {
-    const id = label.slice(PROFILE_LABEL_PREFIX.length);
-    if (io.profileRemoving?.(id)) return "profile is being removed";
-    if (since !== undefined && io.profileChangedSince?.(id, since)) return PROFILE_CHANGED;
-    return null;
-  };
-  if (target.kind === "restore") {
-    // Undo needs a readable profile list, so it does not carry on unattended once the screen is gone.
-    for (const label of [...plan.add, ...plan.remove]) {
-      if (io.profileStatus(label.slice(PROFILE_LABEL_PREFIX.length)) === "unknown") return failed(item, before, before, PROFILES_UNKNOWN);
-    }
-    for (const label of plan.add) {
-      const block = addBlock(label);
-      if (block) return failed(item, before, before, block);
-    }
-  }
-  if (plan.add.length === 0 && plan.remove.length === 0) return succeeded(item, "unchanged", before, before);
+  // The workspace carries at most one profile label: the target replaces whatever it had.
+  const desired = target.kind === "assign" ? [profileLabel(target.id)] : [];
+  const plan = assignmentPlan(live, target.kind === "assign" ? target.id : null);
+  if (!plan.add && plan.remove.length === 0) return outcome(item, "unchanged");
 
-  // 2. Writes: adds first. An assignment stops at its first rejection; a clear keeps removing.
+  // 2. Writes: the new label first, so a failure part way keeps the workspace in a profile.
+  // An assignment stops at its first rejection; a clear keeps removing.
   let firstError: unknown = null;
-  const adds = plan.add.map((label) => ({ label, assigned: true }));
-  const removes = plan.remove.map((label) => ({ label, assigned: false }));
-  // A label that must be put back in order is removed before it is added again. The adds that come
-  // before the first such label go first, so the workspace is never left with no profile at all.
-  const lead = plan.add.findIndex((label) => plan.remove.includes(label));
-  const split = lead < 0 ? adds.length : lead;
-  const edits = [...adds.slice(0, split), ...removes, ...adds.slice(split)];
-  const attemptedAdds = new Set<string>();
-  const attemptedRemoves = new Set<string>();
+  const edits = [
+    ...(plan.add ? [{ label: plan.add, assigned: true }] : []),
+    ...plan.remove.map((label) => ({ label, assigned: false })),
+  ];
   for (const edit of edits) {
-    // The profile may have been removed or created again while earlier edits were written.
-    const block = target.kind === "restore" && edit.assigned ? addBlock(edit.label) : null;
-    if (block) {
-      firstError ??= new Error(block);
-      break;
-    }
-    (edit.assigned ? attemptedAdds : attemptedRemoves).add(edit.label);
     try {
       await io.write(item, edit.label, edit.assigned);
     } catch (cause) {
@@ -304,91 +193,22 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
     }
   }
 
-  // 3. Verify by reading, only when every write resolved.
-  if (firstError === null) {
+  // 3. Verify by reading, whatever the writes reported (a lost acknowledgement still applied).
+  let read: string[] | null | "unreadable" = "unreadable";
+  for (let attempt = 0; attempt < 2 && read === "unreadable"; attempt++) {
     try {
-      const after = await io.readLabels(item);
-      if (after === null) return failed(item, before, null, "workspace no longer exists");
-      const profiles = unique(profileLabelsOf(after));
-      if (sameSeq(profiles, desired)) return succeeded(item, "assigned", before, profiles);
+      read = await io.readLabels(item);
     } catch {
-      // Fall through to settle, which retries the read.
+      if (attempt === 0) await sleep(retryDelay);
     }
   }
-
-  // 4. Settle: observe what the host holds, then repair toward `before` when that is safe.
-  const read = async (): Promise<string[] | null | "unreadable"> => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        return await io.readLabels(item);
-      } catch {
-        if (attempt === 0) await sleep(retryDelay);
-      }
-    }
-    return "unreadable";
-  };
-  const reasonText = firstError === null ? "unknown error" : errorText(firstError);
-  const observedOnce = await read();
-  if (observedOnce === "unreadable") return failed(item, before, null, COULD_NOT_CONFIRM);
-  if (observedOnce === null) return failed(item, before, null, "workspace no longer exists");
-  const observed = unique(profileLabelsOf(observedOnce));
-  // A label that is gone although this run never tried to remove it, or present although this run
-  // never tried to add it, is another device's doing; the run still succeeded, but Undo must not
-  // touch that workspace.
-  const changedElsewhere = (labels: readonly string[]) =>
-    before.some((label) => !labels.includes(label) && !attemptedRemoves.has(label)) ||
-    labels.some((label) => !before.includes(label) && !attemptedAdds.has(label));
-  if (sameSeq(observed, desired)) return succeeded(item, "assigned", before, observed, changedElsewhere(observed));
-
-  const addedTarget = desired.some((label) => observed.includes(label) && !before.includes(label));
-  let finalLabels = observed;
-  if (target.kind !== "clear") {
-    // Put back what this run tried to take away, then remove only what this run tried to add.
-    // Labels another device added or removed are never touched, and a failed restoring add stops
-    // the removals so the workspace is not left with fewer profiles than it started with.
-    const ours = desired.filter((label) => !before.includes(label) && attemptedAdds.has(label));
-    const restoreAdds = before.filter((label) => attemptedRemoves.has(label) && !observed.includes(label));
-    const restoreRemoves = observed.filter((label) => ours.includes(label));
-    // A restored label lands last. The first profile label is the workspace's profile, so when
-    // that would put the surviving labels in another order, nothing is written and the result is
-    // reported as it stands.
-    const landed = [...observed.filter((label) => !restoreRemoves.includes(label)), ...restoreAdds];
-    const orderKept = sameSeq(
-      landed.filter((label) => before.includes(label)),
-      before.filter((label) => landed.includes(label)),
-    );
-    // The profile may have been removed or created again since; a rollback must not bring its label back.
-    const writes = orderKept && !restoreAdds.some((label) => addBlock(label) || io.profileStatus(label.slice(PROFILE_LABEL_PREFIX.length)) === "unknown");
-    for (const [label, assigned] of writes
-      ? [
-          ...restoreAdds.map((label) => [label, true] as const),
-          ...restoreRemoves.map((label) => [label, false] as const),
-        ]
-      : []) {
-      try {
-        await io.write(item, label, assigned);
-      } catch {
-        // The re-read below decides what state this left behind.
-        break;
-      }
-    }
-    const again = await read();
-    if (again === "unreadable") return failed(item, before, null, COULD_NOT_CONFIRM);
-    if (again === null) return failed(item, before, null, "workspace no longer exists");
-    finalLabels = unique(profileLabelsOf(again));
-    if (sameSeq(finalLabels, desired)) return succeeded(item, "assigned", before, finalLabels, changedElsewhere(finalLabels));
-  }
-
-  if (sameSeq(finalLabels, before)) {
-    return failed(item, before, finalLabels, addedTarget ? "change undone" : `no change: ${reasonText}`);
-  }
-  // Anything here that this run did not add or take away was done by another device.
-  const foreign = finalLabels.filter((label) => !before.includes(label) && !attemptedAdds.has(label));
-  const lostElsewhere = before.filter((label) => !finalLabels.includes(label) && !attemptedRemoves.has(label));
-  if (foreign.length > 0 || lostElsewhere.length > 0) {
-    return failed(item, before, finalLabels, "another device changed this workspace; press again", true);
-  }
-  return failed(item, before, finalLabels, `now has ${names(finalLabels)}; press again to fix`);
+  if (read === "unreadable") return fail(COULD_NOT_CONFIRM);
+  if (read === null) return fail("workspace no longer exists");
+  const after = unique(profileLabelsOf(read));
+  if (sameSeq(after, desired)) return outcome(item, "assigned");
+  if (sameSeq(after, before)) return fail(`no change: ${errorText(firstError ?? "")}`);
+  const names = after.map((label) => nameOf(label.slice(PROFILE_LABEL_PREFIX.length))).join(", ");
+  return fail(`now has ${names || "no profile"}; press again to fix`);
 }
 
 // ---- messages ----
@@ -418,8 +238,9 @@ export function profileDisplayNames(profiles: readonly { id: string; name: strin
   );
 }
 
-export const RETRY_FOOTER = "Failed workspaces are still selected. Choose a profile above to try again.";
-export const failedHeading = (retrySelected: boolean) => (retrySelected ? "Failed, still selected" : "Failed");
+/** The footer after a partial failure: counts only the failed workspaces that are still selected and would be retried. */
+export const retryFooter = (count: number) =>
+  `${count} failed ${plural(count)} still selected. Choose a profile above to try again.`;
 export const SUCCEEDED_LIMIT = 10;
 export const FAILED_LIMIT = 5;
 
@@ -439,8 +260,8 @@ export function summarizeBulk(
   target: Target,
   profileName: string,
   expanded: boolean,
-  /** False once the user no longer has the failed workspaces selected; the retry footer then goes. */
-  retrySelected = true,
+  /** How many failed workspaces are still selected; the retry footer names that number and goes when it is 0. */
+  retryCount = 0,
 ): BulkSummary {
   const names = identities(outcomes);
   const total = outcomes.length;
@@ -458,20 +279,13 @@ export function summarizeBulk(
         : s === 0
           ? `Could not assign any of the ${total} workspaces to ${profileName}.`
           : `Assigned ${s} of ${total} workspaces to ${profileName}. ${f} failed.`;
-  } else if (target.kind === "clear") {
+  } else {
     headline =
       f === 0
         ? `Cleared the profile of ${s} ${plural(s)}.`
         : s === 0
           ? `Could not clear the profile of any of the ${total} workspaces.`
           : `Cleared ${s} of ${total} workspaces. ${f} failed.`;
-  } else {
-    headline =
-      f === 0
-        ? `Restored ${s} ${plural(s)}.`
-        : s === 0
-          ? `Could not restore any of the ${total} workspaces.`
-          : `Restored ${s} of ${total} workspaces. ${f} failed.`;
   }
   const already =
     unchanged === 0
@@ -492,27 +306,8 @@ export function summarizeBulk(
     succeeded: succeededLines,
     failed: failedLines,
     failedTotal: f,
-    footer: f > 0 && target.kind !== "restore" && retrySelected ? RETRY_FOOTER : null,
+    footer: f > 0 && retryCount > 0 ? retryFooter(retryCount) : null,
   };
-}
-
-/**
- * The Undo run for a finished run: every workspace whose profile labels it changed, put back to
- * the labels it had. That includes a failed workspace that was left changed (for example one
- * label of a clear removed and the other rejected), whenever its final labels are known.
- */
-export function undoPlan(outcomes: readonly BulkOutcome[]): { items: Item[]; target: Target } {
-  const changed = outcomes.filter((o) => !o.noUndo && o.after !== null && !sameSet(o.after, o.before));
-  const entries: Record<string, { labels: string[]; expected: string[] }> = {};
-  for (const o of changed) entries[o.key] = { labels: o.before, expected: o.after ?? [] };
-  return { items: changed.map((o) => o.item), target: { kind: "restore", entries } };
-}
-
-/** What Done does: nothing while a run is active, ask first when an Undo record would be lost, else leave. */
-export function doneAction(state: { running: boolean; hasUndo: boolean }, confirmed: boolean): "blocked" | "confirm" | "leave" {
-  if (state.running) return "blocked";
-  if (state.hasUndo && !confirmed) return "confirm";
-  return "leave";
 }
 
 /** How the workspace's profile reads in select mode. `known` maps profile id to display name. */
@@ -546,38 +341,16 @@ export const openClearConfirm = (pick: PickState, hostId: string, open: boolean)
   confirmClear: open,
 });
 
-/**
- * Drops keys that are no longer listed, for good: a workspace that disappears and returns is not
- * selected again. While `loading` (no list has arrived yet on this screen) an empty list is not
- * pruned, so a retry selection survives until the list shows up; once a list has been seen, an
- * empty one is real.
- */
-export function prunePick(pick: PickState, hostId: string, listed: Iterable<string>, loading = false): PickState {
+/** Drops keys that are no longer listed, for good: a workspace that disappears and returns is not selected again. */
+export function prunePick(pick: PickState, hostId: string, listed: Iterable<string>): PickState {
   const own = forHost(pick, hostId);
-  const keep = new Set(listed);
-  if (loading && keep.size === 0) return own;
-  const keys = pruneSelection(own.keys, keep);
+  const keys = pruneSelection(own.keys, new Set(listed));
   return keys.size === own.keys.size ? own : pickKeys(hostId, keys);
 }
 
-/** After a run the selection is exactly the failed workspaces (none when every one succeeded); select mode opens for a retry. */
-export function adoptResult(
-  hostId: string,
-  result: { retryKeys: readonly string[] } | null,
-  listed: Iterable<string>,
-  loading = false,
-  /** Results whose selection the user already changed; they are not adopted again (for example after a remount). */
-  dismissed?: { has(result: object): boolean },
-): { pick: PickState; selectMode: boolean } | null {
-  if (!result || dismissed?.has(result)) return null;
-  // A workspace that is not listed (it vanished during the run) is not selected, or it would come back selected.
-  const pick = prunePick(pickKeys(hostId, new Set(result.retryKeys)), hostId, listed, loading);
-  return { pick, selectMode: result.retryKeys.length > 0 };
-}
-
-/** The discard confirmation belongs to the undo record that was current when it opened. */
-export const discardIsActive = (confirmedFor: object | null, undo: object | null): boolean =>
-  confirmedFor !== null && confirmedFor === undo;
+/** After a run the selection is exactly the failed workspaces that are listed now (none when every one succeeded). */
+export const selectionAfterRun = (hostId: string, outcomes: readonly BulkOutcome[], listed: Iterable<string>): PickState =>
+  pickKeys(hostId, pruneSelection(new Set(retryKeysOf(outcomes)), new Set(listed)));
 
 /** True when a profile that was in `previous` is gone from `next` (ids joined as the screen keeps them). */
 export function profileDisappeared(previous: readonly string[] | null, next: readonly string[] | null): boolean {
@@ -667,9 +440,13 @@ export function buildSections(
     .filter((section) => section.items.length > 0);
 }
 
-/** The workspaces a result leaves selected for a retry. */
+/** The workspaces that failed. */
 export const retryKeysOf = (outcomes: readonly BulkOutcome[]): string[] =>
-  outcomes.filter((outcome) => outcome.status === "failed").map((outcome) => outcome.key);
+  outcomes.filter((o) => o.status === "failed").map((o) => o.key);
+
+/** How many failed workspaces are still selected, so would be retried by the next press. */
+export const retryCount = (outcomes: readonly BulkOutcome[], selected: ReadonlySet<string>): number =>
+  retryKeysOf(outcomes).filter((key) => selected.has(key)).length;
 
 /** The Select/Done row stays while select mode is on, even with no workspaces listed, so it can be left. */
 export const headerVisible = (listedCount: number, selectMode: boolean): boolean => listedCount > 0 || selectMode;

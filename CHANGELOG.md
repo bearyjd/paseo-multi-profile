@@ -4,7 +4,7 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
-- Profiles: select several workspaces on the Profiles screen and assign them to one profile, or clear their profile (with confirmation), in one action. Every change is checked against the host afterwards, failed workspaces stay selected so you can retry, and Undo restores the previous profiles. Assigning a workspace from the sidebar no longer interleaves with an assignment in progress. Removing a profile only considers workspaces of the same host and stops assignments to it while it is removed.
+- Profiles: select several workspaces on the Profiles screen and assign them to one profile, or clear their profile (with confirmation), in one action. Every change is checked against the host afterwards, failed workspaces stay selected so you can retry, and a workspace where only part of the change was applied is reported with the profiles it now has. Assigning a workspace from the sidebar no longer interleaves with an assignment in progress. Removing a profile only considers workspaces of the same host and stops assignments to it while it is removed.
 
 ## [0.3.0] - 2026-12-18
 

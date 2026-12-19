@@ -1,4 +1,4 @@
-import { lock, profileChangedSince, profileEpoch, profileStatus } from "./assign-lock";
+import { lock, profileStatus } from "./assign-lock";
 import { assignmentPlan } from "../shared/profiles";
 
 type WorkspaceHandle = {
@@ -19,7 +19,7 @@ export async function assignProfile(
 
 
 /**
- * `assignProfile` for one workspace, queued behind any other assignment to it (a bulk run, Undo,
+ * `assignProfile` for one workspace, queued behind any other assignment to it (a bulk run,
  * another screen). Labels are read again once the turn comes, so a stale view cannot decide the edit.
  */
 export function assignProfileQueued(
@@ -28,8 +28,6 @@ export function assignProfileQueued(
   handle: WorkspaceHandle,
   labels: readonly string[],
   next: string | null,
-  /** Profile change count when the press happened; defaults to now (the call). */
-  since: number = profileEpoch(),
 ): Promise<void> {
   return lock(hostId, key, async () => {
     let live = labels;
@@ -49,10 +47,6 @@ export function assignProfileQueued(
     // Only a removal a screen has seen blocks the edit: with no screen open the status is unknown.
     if (next !== null && profileStatus(hostId, next) === "removed") {
       throw new Error("This profile was removed; nothing was changed.");
-    }
-    // The id may now mean another profile, deleted and created again while this waited.
-    if (next !== null && profileChangedSince(hostId, next, since)) {
-      throw new Error("This profile was removed or created again; nothing was changed.");
     }
     await assignProfile(handle, live, next);
   });

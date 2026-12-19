@@ -12,12 +12,8 @@ import {
   type Item,
   type PickState,
   type Target,
-  adoptResult,
   buildSections,
   currentProfileText,
-  discardIsActive,
-  failedHeading,
-  doneAction,
   emptyPick,
   focusAfterRun,
   headerVisible,
@@ -29,25 +25,19 @@ import {
   pressTarget,
   profileDisappeared,
   prunePick,
-  retryKeysOf,
   profileDisplayNames,
   projectFullySelected,
   pruneSelection,
+  retryCount,
   runBulkAssign,
+  selectionAfterRun,
   summarizeBulk,
   toggleKey,
   toggleProject,
-  undoPlan,
 } from "./bulk-assign";
 import {
-  type ResultRecord,
-  type UndoRecord,
-  dismissedResults,
   getHostState,
   lock,
-  isRemoving,
-  profileEpoch,
-  profileChangedSince,
   profileStatus,
   publishProfiles,
   setSession,
@@ -68,8 +58,7 @@ type Focusable = { focus?: () => void };
  * Select mode of the Assign workspaces card. It acts on the host this screen belongs to
  * (`host.id` of the screen props), because that is the host whose profile settings the screen
  * shows: profile ids and their environments are per host. State here is per device and in memory:
- * select mode and the selection belong to this screen visit; the run, the last result (with the
- * workspaces to retry) and the undo record are kept per host in assign-lock.ts for the app
+ * select mode and the selection belong to this screen visit; the run and the last result are kept per host in assign-lock.ts for the app
  * session. Nothing is saved to settings. `profiles` is null while the settings are not readable.
  */
 export function useBulkAssign(profiles: readonly Profile[] | null, hostId: string) {
@@ -93,15 +82,11 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const [selectMode, setSelectMode] = useState(false);
   // The selection and the Clear confirmation opened for it; any change of the selection closes it.
   const [pick, setPick] = useState<PickState>(() => emptyPick(hostId));
-  // The discard confirmation belongs to the undo record that was current when it opened.
-  const [discardFor, setDiscardFor] = useState<UndoRecord | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [mergedResult, setMergedResult] = useState<ResultRecord | null>(null);
   const summaryRef = useRef<Focusable | null>(null);
   const cancelRef = useRef<Focusable | null>(null);
   const clearChipRef = useRef<Focusable | null>(null);
   const firstChipRef = useRef<Focusable | null>(null);
-  const keepRef = useRef<Focusable | null>(null);
 
   const list = profiles ?? NO_PROFILES;
   const profileIds = profiles ? profiles.map((profile) => profile.id) : null;
@@ -131,34 +116,18 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
   const own = pick.hostId === hostId ? pick : emptyPick(hostId);
   // Shown pruned at once; the effect below prunes the stored selection for good.
   const selected = pruneSelection(own.keys, listedKeys);
-  // Changing the selection ends the retry selection of the last result for good, also for a screen opened later.
-  const select = (keys: ReadonlySet<string>) => {
-    const last = getHostState(hostId).result;
-    if (last) dismissedResults.add(last);
-    setPick(pickKeys(hostId, keys));
-  };
+  const select = (keys: ReadonlySet<string>) => setPick(pickKeys(hostId, keys));
+  // The selection is the user's picks (or the failures of a run) that are listed now; the stored one is pruned for good.
   const listedText = listedKeys.join("\u0000");
-  // Until a list has arrived, an empty one is a list still loading; a retry selection must survive it.
-  const listArrived = useRef(false);
+  const listedRef = useRef(listedKeys);
+  listedRef.current = listedKeys;
   useEffect(() => {
-    if (listedText !== "") listArrived.current = true;
-    setPick((current) => prunePick(current, hostId, listedText === "" ? [] : listedText.split("\u0000"), !listArrived.current));
+    setPick((current) => prunePick(current, hostId, listedText === "" ? [] : listedText.split("\u0000")));
   }, [listedText, hostId]);
 
   const hostState = useSyncExternalStore(subscribe, () => getHostState(hostId));
   const running = hostState.run !== null;
   const confirmClear = own.confirmClear && selected.size === own.keys.size;
-  const confirmDiscard = discardIsActive(discardFor, hostState.undo);
-  // A new result (also one finished while this screen was closed) puts its failed workspaces back
-  // in the selection, so the "still selected" text is true on any instance of the screen.
-  if (hostState.result !== mergedResult) {
-    setMergedResult(hostState.result);
-    const adopted = adoptResult(hostId, hostState.result, listedKeys, !listArrived.current, dismissedResults);
-    if (adopted) {
-      setPick(adopted.pick);
-      if (adopted.selectMode) setSelectMode(true);
-    }
-  }
   const names = profileDisplayNames(list);
   const known = new Map(list.map((profile) => [profile.id, names.get(profile.id) ?? profile.name]));
 
@@ -180,9 +149,6 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     }
     wasRunning.current = running;
   }, [running]);
-  useEffect(() => {
-    if (confirmDiscard) keepRef.current?.focus?.();
-  }, [confirmDiscard]);
   // The chip that had focus is gone when another device removes its profile; the summary is always there.
   const previousIds = useRef(profileIds);
   useEffect(() => {
@@ -196,16 +162,13 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     summaryRef.current?.focus?.();
     setPick((current) => openClearConfirm(current, hostId, false));
     setExpanded(false);
-    const epoch = profileEpoch();
     const total = items.length;
-    // The run must not assign to a profile that was removed or created again after this press.
-    const runTarget: Target = target.kind === "assign" ? { ...target, since: epoch } : target;
     let headline = "";
     toast.show(`Assigning ${total} workspaces…`);
     const outcomes = await runBulkAssign({
       hostId,
       items,
-      target: runTarget,
+      target,
       io: {
         readLabels: async (item) => {
           const fresh = await paseo.workspaces.ref(item.ref as WorkspaceRef).refresh();
@@ -215,35 +178,31 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
           await paseo.workspaces.ref(item.ref as WorkspaceRef).setLabel(label, { assigned });
         },
         profileStatus: (id) => profileStatus(hostId, id),
-        profileChangedSince: (id, since) => profileChangedSince(hostId, id, since),
-        profileRemoving: (id) => isRemoving(hostId, id),
         lock: (key, fn) => lock(hostId, key, fn),
       },
       nameOf: (id) => known.get(id) ?? id,
       // Published in the update that ends the run, so focus recovery sees the final selection.
       settle: (outcomes) => {
-        headline = summarizeBulk(outcomes, runTarget, profileName, false).headline;
-        return {
-          result: { target: runTarget, profileName, outcomes, retryKeys: retryKeysOf(outcomes) },
-          undo: undoPlan(outcomes).items.length > 0 ? { label: headline, outcomes, epoch } : null,
-        };
+        headline = summarizeBulk(outcomes, target, profileName, false).headline;
+        return { target, profileName, outcomes };
       },
       onProgress: (done) => {
         if (total > 20 && done === Math.floor(total / 2)) toast.show(`Assigning ${done} of ${total}…`);
       },
     });
     if (!outcomes) return;
+    // The failures that are listed now stay selected for a retry; nothing is read from older sessions.
+    setPick(selectionAfterRun(hostId, outcomes, listedRef.current));
+    if (outcomes.some((o) => o.status === "failed")) setSelectMode(true);
     toast.show(headline);
   }
 
   const selectedItems = allItems.filter((item) => selected.has(item.key));
-  const hasUndo = hostState.undo !== null;
 
   function leave() {
     setSelectMode(false);
     select(new Set());
-    setDiscardFor(null);
-    setSession(hostId, { result: null, undo: null });
+    setSession(hostId, { result: null });
   }
 
   return {
@@ -256,7 +215,6 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     running,
     hostState,
     confirmClear,
-    confirmDiscard,
     expanded,
     known,
     labelsOf,
@@ -264,20 +222,13 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     cancelRef,
     clearChipRef,
     firstChipRef,
-    keepRef,
     twoLabelCount: selectedItems.filter((item) => profileLabelsOf(labelsOf.get(item.key) ?? []).length > 1).length,
     setExpanded,
     setConfirmClear: (open: boolean) => setPick({ hostId, keys: selected, confirmClear: open }),
     enter: () => setSelectMode(true),
     done() {
-      const action = doneAction({ running, hasUndo }, false);
-      if (action === "confirm") setDiscardFor(hostState.undo);
-      else if (action === "leave") leave();
+      if (!running) leave();
     },
-    discardAndLeave() {
-      if (doneAction({ running, hasUndo }, confirmDiscard) === "leave") leave();
-    },
-    keepUndo: () => setDiscardFor(null),
     toggleItem(key: string) {
       if (!running) select(toggleKey(selected, key));
     },
@@ -292,16 +243,6 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
     clear() {
       const press = pressTarget({ kind: "clear" }, names);
       return execute(press.target, selectedItems, press.profileName);
-    },
-    undo() {
-      const record = getHostState(hostId).undo;
-      if (!record) return;
-      const plan = undoPlan(record.outcomes);
-      void execute(
-        plan.target.kind === "restore" ? { ...plan.target, since: record.epoch } : plan.target,
-        plan.items,
-        "",
-      );
     },
   };
 }
@@ -367,31 +308,21 @@ function TextButton({ theme, label, text, disabled, onPress }: { theme: Theme; l
   );
 }
 
-/** The heading row: Select, or Done (which asks before discarding an Undo record). */
+/** The heading row: Select, or Done. */
 export function SelectHeader({ c, theme }: { c: BulkController; theme: Theme }) {
   // Select mode must stay leavable even when the last listed workspace disappears.
   if (!headerVisible(c.allItems.length, c.selectMode)) return null;
   return (
     <View style={{ gap: 4 }}>
-      {c.confirmDiscard ? (
-        <View style={{ gap: 4 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>Discard undo for the last change?</Text>
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <Chip theme={theme} text="Keep undo" label="Keep undo" focusRef={c.keepRef} onPress={c.keepUndo} />
-            <Chip theme={theme} text="Discard" label="Discard undo and leave select mode" danger onPress={c.discardAndLeave} />
-          </View>
-        </View>
-      ) : (
-        <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-          <TextButton
-            theme={theme}
-            text={c.selectMode ? "Done" : "Select"}
-            label={c.selectMode && c.running ? "Done, unavailable while an assignment is running" : undefined}
-            disabled={c.selectMode && c.running}
-            onPress={() => (c.selectMode ? c.done() : c.enter())}
-          />
-        </View>
-      )}
+      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+        <TextButton
+          theme={theme}
+          text={c.selectMode ? "Done" : "Select"}
+          label={c.selectMode && c.running ? "Done, unavailable while an assignment is running" : undefined}
+          disabled={c.selectMode && c.running}
+          onPress={() => (c.selectMode ? c.done() : c.enter())}
+        />
+      </View>
     </View>
   );
 }
@@ -471,7 +402,7 @@ function OutcomeList({ lines, theme, danger }: { lines: string[]; theme: Theme; 
   );
 }
 
-/** Progress, the last result with its lists, and Undo. Lives in the main scroll content. */
+/** Progress and the last result with its lists. Lives in the main scroll content. */
 export function ResultCard({ c, theme, cardStyle }: { c: BulkController; theme: Theme; cardStyle: object }) {
   const run = c.hostState.run;
   const record = c.hostState.result;
@@ -486,8 +417,13 @@ export function ResultCard({ c, theme, cardStyle }: { c: BulkController; theme: 
     );
   }
   if (!record) return null;
-  const retrySelected = record.retryKeys.some((key) => c.selected.has(key));
-  const summary = summarizeBulk(record.outcomes as readonly BulkOutcome[], record.target, record.profileName, c.expanded, retrySelected);
+  const summary = summarizeBulk(
+    record.outcomes as readonly BulkOutcome[],
+    record.target,
+    record.profileName,
+    c.expanded,
+    retryCount(record.outcomes, c.selected),
+  );
   return (
     <View style={cardStyle}>
       <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.colors.foreground }}>
@@ -502,7 +438,7 @@ export function ResultCard({ c, theme, cardStyle }: { c: BulkController; theme: 
       ) : null}
       {summary.failedTotal > 0 ? (
         <>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{failedHeading(retrySelected)}</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Failed</Text>
           <OutcomeList lines={summary.failed} theme={theme} danger />
           {summary.failedTotal > summary.failed.length || c.expanded ? (
             <TextButton
@@ -514,12 +450,6 @@ export function ResultCard({ c, theme, cardStyle }: { c: BulkController; theme: 
         </>
       ) : null}
       {summary.footer ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{summary.footer}</Text> : null}
-      {c.hostState.undo ? (
-        <>
-          <TextButton theme={theme} text="Undo" label="Undo the last change" onPress={c.undo} />
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Undo is available until you leave this session.</Text>
-        </>
-      ) : null}
     </View>
   );
 }
