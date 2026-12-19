@@ -8,6 +8,7 @@ import {
   confirmationShown,
   editBlocked,
   listChangeAction,
+  onHost,
   unavailableNotes,
   applyBlockReason,
   applyPress,
@@ -27,7 +28,7 @@ import {
   planImport,
   type ImportedProfile,
 } from "../shared/profile-io";
-import { ALL_PROFILES, resolveActive, type Profile } from "../shared/profiles";
+import { ALL_PROFILES, profileIdsInUse, resolveActive, type Profile } from "../shared/profiles";
 
 const home: Profile = { id: "home", name: "Home", icon: "House", env: {}, envProviders: [] };
 const work: Profile = { id: "work", name: "Work", icon: "Briefcase", env: { KEY: "v" }, envProviders: [] };
@@ -447,6 +448,54 @@ describe("CopyQueue", () => {
     expect(await queue.copy("a")).toBe("failed");
     fail = false;
     expect(await queue.copy("b")).toBe("copied");
+  });
+});
+
+describe("CopyQueue lifetime", () => {
+  /** A card that copies through whatever queue it is given, as the card does. */
+  const copyFrom = (queue: CopyQueue, text: string) => queue.copy(text);
+
+  it("keeps order across a card remount when the screen owns the queue", async () => {
+    const written: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    const screenQueue = new CopyQueue(async (text) => {
+      if (text === "with-env") await gate;
+      written.push(text);
+    });
+    const beforeRemount = copyFrom(screenQueue, "with-env");
+    // The card unmounts and a new one mounts; both get the screen's queue.
+    const afterRemount = copyFrom(screenQueue, "sanitized");
+    releaseFirst();
+    expect(await beforeRemount).toBe("superseded");
+    expect(await afterRemount).toBe("copied");
+    expect(written).toEqual(["with-env", "sanitized"]);
+  });
+
+  it("a queue created per card does not order writes across a remount", async () => {
+    const written: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    const write = async (text: string) => {
+      if (text === "with-env") await gate;
+      written.push(text);
+    };
+    const first = copyFrom(new CopyQueue(write), "with-env");
+    const second = copyFrom(new CopyQueue(write), "sanitized");
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(written).toEqual(["sanitized", "with-env"]);
+  });
+});
+
+describe("onHost", () => {
+  it("keeps only workspaces of the given host, so another host's label cannot revive an id", () => {
+    const workspaces = [
+      { hostId: "a", labels: ["profile:work"] },
+      { hostId: "b", labels: ["profile:play"] },
+    ];
+    const kept = workspaces.filter(onHost("a"));
+    expect(profileIdsInUse(kept.map((w) => w.labels))).toEqual(new Set(["work"]));
   });
 });
 

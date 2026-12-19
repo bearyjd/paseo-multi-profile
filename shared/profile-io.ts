@@ -93,12 +93,14 @@ function formatNames(names: readonly string[]): string {
   return names.length > MAX_LINES ? `${shown} and ${names.length - MAX_LINES} more` : shown;
 }
 
-type Problem = "name" | "envKey" | "envValue" | "providers";
+type Problem = "name" | "paddedName" | "envKey" | "envValue" | "providers";
 
 /** The import-only rules, applied to one parsed profile. Never returns a key or a value. */
 function profileProblems(profile: Profile, forExport: boolean): Problem[] {
   const problems: Problem[] = [];
   if (profile.name.trim() === "") problems.push("name");
+  // Import trims names, so export refuses a padded one instead of changing it.
+  else if (forExport && profile.name !== profile.name.trim()) problems.push("paddedName");
   const entries = Object.entries(profile.env);
   if (entries.some(([key]) => !validEnvKey(key))) problems.push("envKey");
   const back = parseEnv(formatEnv(profile.env));
@@ -124,6 +126,7 @@ function profileProblems(profile: Profile, forExport: boolean): Problem[] {
 
 const IMPORT_REASON: Record<Problem, string> = {
   name: "the name is empty.",
+  paddedName: "the name starts or ends with a space.",
   envKey:
     "an environment variable name is not valid. Names use letters, digits and _, and do not start with a digit.",
   envValue:
@@ -133,6 +136,7 @@ const IMPORT_REASON: Record<Problem, string> = {
 
 const EXPORT_REASON: Record<Problem, string> = {
   name: "the name is empty",
+  paddedName: "the name starts or ends with a space",
   envKey: "an environment variable name is not valid",
   envValue: "an environment value has a line break, a NUL character or an edge space",
   providers: "the provider list has a blank, repeated, padded or comma entry",

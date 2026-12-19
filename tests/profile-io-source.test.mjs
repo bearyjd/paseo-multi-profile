@@ -67,7 +67,12 @@ describe("profile import and export source checks", () => {
     expect(screen).toMatch(/setRemovals\(\(count\) => count \+ 1\)[\s\S]*?finally \{\s*setRemovals\(\(count\) => count - 1\)/);
     expect(screen).toMatch(/<ScrollView contentContainerStyle=\{styles\.body\}[^>]*>\s*<Text style=\{styles\.h\}>Profile settings are unreadable/);
     expect(card).toMatch(/\(editing \|\| removing\) && blocked \? <Text style=\{muted\}>\{blocked\}<\/Text>/);
-    expect(card).toMatch(/new CopyQueue\(copyText\)/);
+    // Try again has the same 44 point target as the other buttons; label revival looks at this host only.
+    expect(screen).toMatch(/style=\{\[styles\.button, \{ minHeight: 44[^}]*\}\]\}\s*>\s*<Text style=\{styles\.buttonText\}>Try again/);
+    expect(screen).toMatch(/useWorkspaces\(\{ where: onHost\(host\.id\)/);
+    // The card receives the queue; it does not build one that a remount would lose.
+    expect(card).not.toMatch(/new CopyQueue/);
+    expect(screen).toMatch(/copies=\{copies\.current\}/);
   });
 
   it("the screen cancels confirmation on list change or editor open, and leaves a removed editor", () => {

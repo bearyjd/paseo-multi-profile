@@ -8,14 +8,17 @@ import {
 } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { assignProfile } from "./assign";
+import { copyText } from "@getpaseo/plugin/client/ui";
 import { ProfileIoCard } from "./profile-io";
 import { editedProfile } from "./profile-edit";
 import {
   ApplyController,
+  CopyQueue,
   EDITOR_REMOVED_MESSAGE,
   editBlocked,
   initialProfileIoState,
   listChangeAction,
+  onHost,
   profileIoReducer,
   resolveEditing,
   unavailableNotes,
@@ -143,7 +146,7 @@ function AssignRow({
   );
 }
 
-export function ManageScreen({ theme, layout }: PluginScreenProps) {
+export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
   const state = useSettings(profilesSettings);
   const sidebarSettings = useSettings(recentSettings);
   const [recentLimit, setRecentLimit] = useState("");
@@ -163,6 +166,9 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   // Counts removals still clearing labels; an import waits for all of them.
   const [removals, setRemovals] = useState(0);
   const removing = removals > 0;
+  // The clipboard queue lives with the screen: the card unmounts on a settings error.
+  const copies = useRef<CopyQueue | null>(null);
+  copies.current ??= new CopyQueue(copyText);
   const ioController = useRef<ApplyController | null>(null);
   ioController.current ??= new ApplyController({
     save: (next, revision) => ioWrites.current!.save(next, revision),
@@ -207,9 +213,11 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   useEffect(() => {
     if (editing !== null) dispatchIo({ type: "editorOpened" });
   }, [editing]);
+  // Label revival is a per-host matter: only workspaces on this host can carry a label back.
+  const hostLabelGroups = useWorkspaces({ where: onHost(host.id), groupBy: (workspace) => workspace.labels });
   const inUse = useMemo(
-    () => profileIdsInUse([labelGroups.map((group) => String(group.key))]),
-    [labelGroups],
+    () => profileIdsInUse([hostLabelGroups.map((group) => String(group.key))]),
+    [hostLabelGroups],
   );
 
   const styles = useMemo(
@@ -248,7 +256,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
           <Pressable
             accessibilityRole="button"
             onPress={() => void state.reload().catch(() => undefined)}
-            style={styles.button}
+            style={[styles.button, { minHeight: 44, justifyContent: "center" as const }]}
           >
             <Text style={styles.buttonText}>Try again</Text>
           </Pressable>
@@ -610,6 +618,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
         dispatch={dispatchIo}
         controller={ioController.current}
         inUse={inUse}
+        copies={copies.current}
         removing={removing}
         editing={resolveEditing(editing, profiles.map((profile) => profile.id)) !== null}
         revision={state.revision}

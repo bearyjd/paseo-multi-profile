@@ -227,6 +227,11 @@ export const EDITOR_REMOVED_MESSAGE = "This profile was removed on another devic
  * The action for a change of the stored list's identity (its revision while ready, null while
  * loading or unreadable), or null when it is the same. Passing through loading counts as a change.
  */
+/** Keeps only workspaces on the given host. */
+export function onHost(hostId: string): (workspace: { readonly hostId: string }) => boolean {
+  return (workspace) => workspace.hostId === hostId;
+}
+
 export function listChangeAction(previous: string | null, next: string | null): ProfileIoAction | null {
   return previous !== next ? { type: "listChanged" } : null;
 }

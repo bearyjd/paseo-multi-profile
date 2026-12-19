@@ -113,6 +113,7 @@ describe("buildExport", () => {
   const base = (extra: Partial<Profile>): Profile => ({ id: "x", name: "X", icon: "User", env: {}, envProviders: [], ...extra });
   const violations: [string, Profile, string][] = [
     ["a whitespace-only name", base({ name: "   " }), "the name is empty."],
+    ["a padded name", base({ name: " Work " }), "the name starts or ends with a space."],
     ["an invalid variable name", base({ env: { "A=B": "secret-1" } }), "an environment variable name is not valid."],
     ["a line break in a value", base({ env: { A: "line\nbreak-secret" } }), "an environment value has a line break, a NUL character or an edge space."],
     ["an edge space in a value", base({ env: { A: " edge-secret" } }), "an environment value has a line break, a NUL character or an edge space."],
@@ -130,6 +131,13 @@ describe("buildExport", () => {
     expect(result.message).toContain(`Profile 2 (${bad.name}): ${reason}`);
     expect(result.message).not.toContain("secret");
     expect(buildExport([home], true).ok).toBe(true);
+  });
+
+  it("a padded name is refused, and the trimmed name round trips", () => {
+    const padded = base({ name: " Work " });
+    expect(buildExport([padded], false).ok).toBe(false);
+    const list = [base({ name: padded.name.trim() })];
+    expect(parsed(exported(list, false)).map(plain)).toEqual(list.map((p) => ({ ...p, env: {}, envProviders: [] })));
   });
 
   it("refuses a duplicate id, and caps the listed problems at five lines", () => {

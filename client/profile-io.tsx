@@ -1,6 +1,6 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { type Dispatch, useEffect, useMemo, useRef } from "react";
+import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { type Dispatch, useEffect, useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   type ImportMode,
@@ -85,6 +85,7 @@ export function ProfileIoCard({
   editing,
   removing,
   revision,
+  copies,
 }: {
   profiles: readonly Profile[];
   theme: PluginScreenProps["theme"];
@@ -98,9 +99,10 @@ export function ProfileIoCard({
   removing: boolean;
   /** The settings revision `profiles` was read at; the save is bound to it. */
   revision: string;
+  /** Owned by the screen, which outlives this card, so copies stay in order across a remount. */
+  copies: CopyQueue;
 }) {
   const toast = useToast();
-  const copies = useRef(new CopyQueue(copyText));
   const colors = theme.colors;
   const muted = { color: colors.foregroundMuted, fontSize: 12 } as const;
   const danger = { color: colors.statusDanger, fontSize: 13 } as const;
@@ -147,7 +149,7 @@ export function ProfileIoCard({
     if (!io.exportText) return;
     const seq = io.exportSeq;
     const withEnv = io.includeEnv;
-    const outcome = await copies.current.copy(io.exportText);
+    const outcome = await copies.copy(io.exportText);
     if (outcome === "superseded") return;
     if (outcome === "copied") {
       dispatch({ type: "copied", seq });
