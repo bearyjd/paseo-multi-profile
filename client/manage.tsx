@@ -317,6 +317,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
    */
   async function remove(id: string) {
     const endRemoval = beginRemoval(host.id, id);
+    if (!endRemoval) return;
     try {
       if (!(await save(profiles.filter((profile) => profile.id !== id)))) return;
       const carriers = carriersOf(labelGroupsRef.current, host.id, profileLabel(id));
@@ -596,6 +597,7 @@ export function ManageScreen({ theme, layout, host }: PluginScreenProps) {
         ) : (
           <>
             <SelectHeader c={bulk} theme={theme} />
+            {projects.length === 0 ? <Text style={styles.muted}>No workspaces yet.</Text> : null}
             {bulk.selectMode && profiles.length === 0 ? (
               <Text style={styles.muted}>Add a profile above to assign workspaces to it.</Text>
             ) : null}

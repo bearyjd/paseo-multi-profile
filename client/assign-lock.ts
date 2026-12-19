@@ -30,6 +30,7 @@ const SHARED_OWNER: Owner = {};
 const mounted = new Map<string, Set<Owner>>();
 const lastSeen = new Map<string, ReadonlySet<string>>();
 const removing = new Set<string>();
+const removalEpochs = new Map<string, number>();
 
 /**
  * The profile ids the Profiles screen last saw for the host. Per device, in memory. Only a mounted
@@ -57,10 +58,17 @@ export function withdrawProfiles(hostId: string, owner: Owner = SHARED_OWNER): v
  * and cannot add a label the cleanup will not see. Call the returned function when the removal
  * is over, whether it succeeded or not.
  */
-export function beginRemoval(hostId: string, id: string): () => void {
+export function beginRemoval(hostId: string, id: string): (() => void) | null {
   const key = `${hostId}\u0000${id}`;
+  if (removing.has(key)) return null;
+  removalEpochs.set(key, (removalEpochs.get(key) ?? 0) + 1);
   removing.add(key);
   return () => void removing.delete(key);
+}
+
+/** Identifies a removal that started while an assignment was queued. */
+export function removalEpoch(hostId: string, id: string): number {
+  return removalEpochs.get(`${hostId}\u0000${id}`) ?? 0;
 }
 
 /** True from the press of Remove until its cleanup ends. */
@@ -145,5 +153,6 @@ export function resetAssignState(): void {
   mounted.clear();
   lastSeen.clear();
   removing.clear();
+  removalEpochs.clear();
   for (const listener of [...listeners]) listener();
 }

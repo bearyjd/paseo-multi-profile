@@ -270,8 +270,13 @@ describe("failure handling, nothing is rolled back", () => {
             const [o] = await run(host, [a], target);
             const want = target.kind === "assign" ? [L(target.id)] : [];
             const label = `${JSON.stringify(start)} ${JSON.stringify(target)} ${mode}@${at}`;
-            if (o.status !== "failed") expect(labelsOf(host, "a"), label).toEqual(want);
-            else expect(o.reason, label).toMatch(/^(no change: .*|now has .*; press again to fix)$/);
+            const actual = labelsOf(host, "a");
+            if (sameSet(actual, want)) {
+              expect(o.status, label).toBe(sameSet(start, want) ? "unchanged" : "assigned");
+            } else {
+              expect(o.status, label).toBe("failed");
+            }
+            if (o.status === "failed") expect(o.reason, label).toMatch(/^(no change: .*|now has .*; press again to fix)$/);
             host.faults = [];
             const [retry] = await run(host, [a], target);
             expect(["assigned", "unchanged"], label).toContain(retry.status);
@@ -281,6 +286,18 @@ describe("failure handling, nothing is rolled back", () => {
       }
     }
   });
+  it("keeps existing membership when the host reuses a differently cased label", async () => {
+    const host = new FakeHost();
+    const a = host.add("a", [L("home")]);
+    const io = host.io();
+    const write = io.write;
+    io.write = (item, label, assigned) => write(item, label === L("work") ? "profile:Work" : label, assigned);
+    const [result] = await run(host, [a], assignTo("work"), { io });
+    expect(result.status).toBe("failed");
+    expect(labelsOf(host, "a")).toEqual([L("home"), "profile:Work"]);
+    expect(host.calls).toHaveLength(1);
+  });
+
   it("an unreadable workspace after a failure: could not confirm, no further writes", async () => {
     const host = new FakeHost();
     const a = host.add("a", [L("home"), L("work")]);
@@ -289,7 +306,7 @@ describe("failure handling, nothing is rolled back", () => {
     const read = io.readLabels;
     let reads = 0;
     io.readLabels = async (it) => {
-      if (++reads > 1) throw new Error("offline");
+      if (++reads > 2) throw new Error("offline");
       return read(it);
     };
     const [o] = await run(host, [a], assignTo("travel"), { io });
@@ -304,12 +321,12 @@ describe("failure handling, nothing is rolled back", () => {
     let reads = 0;
     io.readLabels = async (it) => {
       reads++;
-      if (reads === 2) throw new Error("offline");
+      if (reads === 3) throw new Error("offline");
       return read(it);
     };
     const [o] = await run(host, [a], assignTo("work"), { io });
     expect(o.status).toBe("assigned");
-    expect(reads).toBe(3);
+    expect(reads).toBe(4);
   });
   it("clear continues past a failed removal and reports the observed remainder", async () => {
     const host = new FakeHost();
@@ -852,7 +869,8 @@ describe("registry, removal and screen decisions", () => {
     publishProfiles("h1", ["home", "work"]);
     const io = host.io();
     io.profileStatus = (id) => profileStatus("h1", id);
-    const end = beginRemoval("h1", "work");
+    const end = beginRemoval("h1", "work")!;
+    expect(beginRemoval("h1", "work")).toBeNull();
     expect(profileStatus("h1", "work")).toBe("removed");
     const blocked = (await run(host, [a], assignTo("work"), { io }))!;
     expect(blocked[0].reason).toBe("profile was removed");
@@ -861,6 +879,22 @@ describe("registry, removal and screen decisions", () => {
     end();
     expect(profileStatus("h1", "work")).toBe("present");
     expect((await run(host, [a], assignTo("work"), { io }))![0].status).toBe("assigned");
+  });
+
+  it("cancels a queued assignment when removal finishes and Profiles closes", async () => {
+    publishProfiles("h1", ["work"]);
+    let release!: () => void;
+    const blocker = lock("h1", "a", () => new Promise<void>((resolve) => { release = resolve; }));
+    await Promise.resolve();
+    const assignment = assignProfileQueued("h1", "a", {
+      setLabel: async () => { throw new Error("unexpected write"); },
+      refresh: async () => ({ labels: [L("home")] }),
+    }, [L("home")], "work");
+    beginRemoval("h1", "work")!();
+    withdrawProfiles("h1");
+    release();
+    await blocker;
+    await expect(assignment).rejects.toThrow("profile was removed");
   });
 
   it("removal cleanup waits for the workspace's turn and reads the labels again", async () => {

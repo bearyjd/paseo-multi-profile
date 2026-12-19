@@ -16,3 +16,10 @@ describe("source audit", () => {
     });
   }
 });
+
+it("routes the row and project toggle handlers through the selection update that closes confirmation", () => {
+  const ui = readFileSync(new URL("../client/bulk-assign-ui.tsx", import.meta.url), "utf8");
+  expect(ui).toMatch(/const select = \(keys: ReadonlySet<string>\) => setPick\(pickKeys\(hostId, keys\)\)/);
+  expect(ui).toMatch(/toggleItem\(key: string\) \{\s*if \(!running\) select\(toggleKey\(selected, key\)\)/);
+  expect(ui).toMatch(/toggleProject\(projectKey: string\) \{\s*if \(!running\) select\(toggleProject\(selected, allItems, projectKey\)\)/);
+});

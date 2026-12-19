@@ -187,6 +187,14 @@ async function processOne(item: Item, options: RunOptions): Promise<BulkOutcome>
   for (const edit of edits) {
     try {
       await io.write(item, edit.label, edit.assigned);
+      if (edit.assigned && plan.remove.length > 0) {
+        // The host can reuse a differently cased catalog entry. Preserve existing membership
+        // unless the exact requested label is visible on the workspace.
+        const added = await io.readLabels(item);
+        if (!added?.includes(edit.label)) {
+          throw new Error("the host did not apply the exact target label");
+        }
+      }
     } catch (cause) {
       firstError ??= cause;
       if (target.kind !== "clear") break;

@@ -6,7 +6,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { AccessibilityInfo, findNodeHandle, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import {
   type BulkOutcome,
   type Item,
@@ -53,6 +53,16 @@ const MIN_TARGET = 44;
 const NO_PROFILES: readonly Profile[] = [];
 const hostKey = (hostId: string, key: string) => `${hostId}\u0000${key}`;
 type Focusable = { focus?: () => void };
+
+function focusControl(control: Focusable | null) {
+  if (!control) return;
+  if (Platform.OS === "web") {
+    control.focus?.();
+    return;
+  }
+  const target = findNodeHandle(control as Parameters<typeof findNodeHandle>[0]);
+  if (target !== null) AccessibilityInfo.setAccessibilityFocus(target);
+}
 
 /**
  * Select mode of the Assign workspaces card. It acts on the host this screen belongs to
@@ -133,33 +143,36 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
 
   // Focus: Cancel when the confirm row opens, the Clear chip when it closes; the summary when a
   // run starts (the pressed chip is about to be disabled), the first chip when it ends.
+  const settledPick = useRef<PickState | null>(null);
   const wasConfirming = useRef(false);
   useEffect(() => {
-    if (confirmClear) cancelRef.current?.focus?.();
-    else if (wasConfirming.current && !running) clearChipRef.current?.focus?.();
+    if (confirmClear) focusControl(cancelRef.current);
+    else if (wasConfirming.current && !running) focusControl(clearChipRef.current);
     wasConfirming.current = confirmClear;
   }, [confirmClear]);
   const wasRunning = useRef(running);
   useEffect(() => {
-    if (running) summaryRef.current?.focus?.();
-    else if (wasRunning.current) {
+    if (running && !wasRunning.current) focusControl(summaryRef.current);
+    else if (!running && (wasRunning.current || settledPick.current)) {
+      if (settledPick.current && pick !== settledPick.current) return;
+      settledPick.current = null;
       const cleared = hostState.result?.target.kind === "clear";
       const place = focusAfterRun({ selectedCount: selected.size, profileCount: list.length, cleared });
-      (place === "summary" ? summaryRef : place === "first-profile" ? firstChipRef : clearChipRef).current?.focus?.();
+      focusControl((place === "summary" ? summaryRef : place === "first-profile" ? firstChipRef : clearChipRef).current);
     }
     wasRunning.current = running;
-  }, [running]);
+  }, [running, pick]);
   // The chip that had focus is gone when another device removes its profile; the summary is always there.
   const previousIds = useRef(profileIds);
   useEffect(() => {
-    if (profileDisappeared(previousIds.current, profileIds) && selectMode && !running && !confirmClear) summaryRef.current?.focus?.();
+    if (profileDisappeared(previousIds.current, profileIds) && selectMode && !running && !confirmClear) focusControl(summaryRef.current);
     previousIds.current = profileIds;
   }, [idsText]);
 
   async function execute(target: Target, items: readonly Item[], profileName: string) {
     if (items.length === 0 || getHostState(hostId).run) return;
     // Move focus off the pressed chip before it is disabled by the run starting.
-    summaryRef.current?.focus?.();
+    focusControl(summaryRef.current);
     setPick((current) => openClearConfirm(current, hostId, false));
     setExpanded(false);
     const total = items.length;
@@ -183,6 +196,10 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
       nameOf: (id) => known.get(id) ?? id,
       // Published in the update that ends the run, so focus recovery sees the final selection.
       settle: (outcomes) => {
+        const next = selectionAfterRun(hostId, outcomes, listedRef.current);
+        settledPick.current = next;
+        setPick(next);
+        if (next.keys.size > 0) setSelectMode(true);
         headline = summarizeBulk(outcomes, target, profileName, false).headline;
         return { target, profileName, outcomes };
       },
@@ -191,9 +208,6 @@ export function useBulkAssign(profiles: readonly Profile[] | null, hostId: strin
       },
     });
     if (!outcomes) return;
-    // The failures that are listed now stay selected for a retry; nothing is read from older sessions.
-    setPick(selectionAfterRun(hostId, outcomes, listedRef.current));
-    if (outcomes.some((o) => o.status === "failed")) setSelectMode(true);
     toast.show(headline);
   }
 
