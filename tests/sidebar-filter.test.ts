@@ -32,7 +32,7 @@ import {
   shouldResetRows,
   workspaceMatches,
 } from "../client/sidebar-filter";
-import { assignProfile } from "../client/assign";
+import { assignProfile, assignWorkspace } from "../client/assign";
 import { projectSections } from "../client/project-sections";
 import { ALL_PROFILES, DEFAULT_RECENT_LIMIT, PINNED_WORKSPACES, RECENT_WORKSPACES } from "../shared/profiles";
 
@@ -522,4 +522,17 @@ describe("anyActive", () => {
     expect(anyActive(items, new Set(["c"]), new Set(["d"]))).toBe(false);
     expect(anyActive([items[0]], new Set(["b"]), new Set())).toBe(false);
   });
+});
+
+it("shares the move guard between the sidebar and the Profiles screen", async () => {
+  const reference = { key: "workspace", hostId: "host" };
+  let finish!: () => void;
+  const first = assignWorkspace(reference, {
+    setLabel: () => new Promise<void>((resolve) => { finish = resolve; }),
+  }, [], "work");
+  const second = { setLabel: async () => { throw new Error("unexpected write"); } };
+  await expect(assignWorkspace(reference, second, [], "personal")).rejects.toThrow("already in progress");
+  finish();
+  await first;
+  await expect(assignWorkspace(reference, { setLabel: async () => {} }, [], "personal")).resolves.toBeUndefined();
 });

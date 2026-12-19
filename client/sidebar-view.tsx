@@ -14,7 +14,7 @@ import type { ComponentType } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { projectSections } from "./project-sections";
 import { displayedHistory, mergeVisits, queueVisit, unsavedVisits } from "./visit-history";
-import { assignProfile } from "./assign";
+import { assignWorkspace } from "./assign";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -173,14 +173,13 @@ function WorkspaceRow({
   const selected = active.workspace?.key === reference.key;
 
   async function assign(next: string | null) {
+    setConfirmArchive(false);
     const started = epoch.current;
     const ok = await onRun("move", failureName, () =>
-      assignProfile(paseo.workspaces.ref(reference), labels, next),
+      assignWorkspace(reference, paseo.workspaces.ref(reference), labels, next),
     );
     if (ok && started === epoch.current) {
       setOpen(false);
-      // A move can leave the row mounted (Pinned), so it must not keep an armed archive.
-      setConfirmArchive(false);
     }
   }
 

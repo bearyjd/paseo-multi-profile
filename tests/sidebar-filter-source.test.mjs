@@ -65,7 +65,7 @@ describe("sidebar filter sources", () => {
     expect(view).toContain("runGuarded({");
     expect(view).toContain("const inFlight = useRef(new Set<string>());");
     expect(body(view, "runOperation")).toContain("inFlight: inFlight.current,");
-    expect(body(view, "runOperation")).not.toMatch(/inFlight: new Set/);
+    expect(body(view, "runOperation")).toContain("onChange: () => setBusyKeys(new Set(inFlight.current))");
     expect(view).not.toMatch(/setPinning|assignProfile\(paseo[^)]*\)\s*;\s*\n\s*setOpen/);
     const rows = view.match(/<WorkspaceRow\b[\s\S]*?\/>/g) ?? [];
     expect(rows).toHaveLength(2);
@@ -83,7 +83,7 @@ describe("sidebar filter sources", () => {
   it("keeps the error text separate from its dismiss button", () => {
     expect(view).toMatch(/role="alert"/);
     expect(view).toContain("accessibilityLabel={`Dismiss error: ${message}`}");
-    expect(view).not.toContain("(tap to dismiss)");
+    expect(view).toMatch(/accessibilityLabel=\{`Dismiss error: \$\{message\}`\}\s*onPress=\{\(\) => setOperationErrors\(\(errors\) => withoutOperationError\(errors, errorKey\)\)\}/);
   });
   it("keeps the footer live region for Android and the status role for desktop", () => {
     expect(view).toMatch(/<Text accessibilityLiveRegion="polite" role="status"[^>]*>\s*\{footer\}/);
@@ -121,13 +121,15 @@ describe("sidebar filter sources", () => {
   it("ties a move or archive completion to the menu instance it started in", () => {
     const row = view.slice(view.indexOf("function WorkspaceRow"), view.indexOf("function ProjectHeader"));
     expect(row).toMatch(/epoch\.current \+= 1;\s*setOpen\(false\)/);
-    expect(row).toMatch(/if \(ok && started === epoch\.current\) \{\s*setOpen\(false\);[^}]*setConfirmArchive\(false\);\s*\}/);
+    expect(row).toMatch(/async function assign[^]*?setConfirmArchive\(false\);[^]*?onRun\("move"/);
+    expect(row).toMatch(/if \(ok && started === epoch\.current\) \{\s*setOpen\(false\);\s*\}/);
+    expect(row).toMatch(/async function archive\(\) \{\s*if \(!confirmArchive\) \{\s*setConfirmArchive\(true\);\s*return;\s*\}/);
     expect(row).toContain("if (!ok && started === epoch.current) setConfirmArchive(false)");
     expect(row).not.toMatch(/setOpen\(\(value\)/);
   });
   it("routes archive, move and pin only through the view-level guard", () => {
     const row = view.slice(view.indexOf("function WorkspaceRow"), view.indexOf("function ProjectHeader"));
-    for (const call of [".archive()", ".setPinned(", "assignProfile("]) {
+    for (const call of [".archive()", ".setPinned(", "assignWorkspace("]) {
       const uses = row.split(call).length - 1;
       expect(uses).toBe(1);
       const at = row.indexOf(call);

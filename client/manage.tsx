@@ -7,7 +7,7 @@ import {
   useWorkspaces,
 } from "@getpaseo/plugin/client";
 import { useMemo, useRef, useState } from "react";
-import { assignProfile } from "./assign";
+import { assignWorkspace } from "./assign";
 import { removalMessage } from "./project-sections";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
@@ -81,7 +81,7 @@ function AssignRow({
   async function assign(next: string | null) {
     setError(null);
     try {
-      await assignProfile(paseo.workspaces.ref(reference), labels, next);
+      await assignWorkspace(reference, paseo.workspaces.ref(reference), labels, next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
