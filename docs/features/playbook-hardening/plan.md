@@ -131,6 +131,18 @@ Six Codex passes ran on PR 40 (heads `2bb32e7`, `e9f1b0f`, `93cb057`, `600c64b`,
 | 17 | The 1000-open-PR limit counts only pull requests targeting `main`. `release-prepare.sh:143-146` | Keep, and keep the changelog saying so | none |
 | 18 | The changelog's long tooling bullets keep drawing wording objections; `tests/playbooks.test.mjs:44-80` requires the same phrases there as in the playbook descriptions. Last pass: 12 wording objections (undo conditions, "every `gh` call", the already-merged CI exception, restart order, the standalone release CLI changes, changelog fence and safe-integer handling, dev-sync details, selective `ci_result` assertions) | Shorten the bullets and move the detail into `docs/`, and change the tests with them so playbook descriptions stay the pinned source | Tests pin the descriptions, the changelog links to them |
 
+Status: rows 1 to 4 and 7 are fixed and merged in PR 41 (`9049eda`) after four more Codex reviews. Left open by those reviews, none of them a bypass of the five fixes:
+
+| # | Problem | Fix | Check |
+| --- | --- | --- | --- |
+| 19 | Release preflight runs the checkout's helpers (the changelog lint) before any guard looks at the index, so a helper marked assume-unchanged would run. `release-preflight.sh:14` | Run `index_flags_clean` and the helper comparison before the lint, as prepare does | Case: an edited, assume-unchanged `scripts/lib/changelog.mjs` makes preflight refuse |
+| 20 | The ship preflight test would pass without its `fetch_base` call (an empty commit id counts zero commits ahead). `harness.sh:348` | Use a branch with commits ahead and delete its tracking ref before the run | Removing `fetch_base` fails the case |
+| 21 | The tag fixture merges locally, so removing `fetch_base main` from the tag step passes every tag test. After a real GitHub merge the merge commit may be missing locally. `harness.sh:933` | Create the merge commit only on origin | Removing `fetch_base main` fails the case |
+| 22 | The fake `gh run list` returns every fixture field whatever `--json` asks for, so dropping `status` or `conclusion` from the real request passes. `bin/gh:40` | Project the fixture onto the requested fields | Dropping a field fails the case |
+| 23 | `fetch_base` fetches and then reads the commit id in two steps; no test counts fetches or moves the tracking ref in between; no test covers a `.git/info/grafts` entry; one assertion treats a failed `ls-remote` as empty. Needs a process that writes refs in the checkout, the same class as the accepted limits | Test-only unless the limit is lifted | Fetch counter fixture; graft fixture |
+
+Documented limits (in the release description): git clean filters, stat-cache tricks (`core.trustctime`), a `GH_HOST` naming a mirror host, and a concurrent edit between the tag step's check and its run.
+
 Rows 1 to 4 and 7 are the ones with a security reading. Rows 5, 6, 8 to 11 and 13 to 17 are robustness. Row 18 is documentation.
 
 ## Not in this plan
