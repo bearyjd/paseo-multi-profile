@@ -657,6 +657,15 @@ echo '[]' >"$FAKE/releases.json"
 echo x >dirty; expect "preflight: dirty tree" 1 "not clean" release-preflight.sh; rm dirty
 expect "preflight: empty values become none" 0 '"unreleased":"none","last_tag":"none"' release-preflight.sh
 expect "preflight refuses a GH_REPO naming another repository" 1 "GH_REPO" release-preflight.sh GH_REPO=other/x
+# A helper git is told to assume unchanged, or an ignored file under scripts/, must not reach the lint.
+command git update-index --assume-unchanged scripts/lib/changelog.mjs; echo "// hidden" >>scripts/lib/changelog.mjs
+check "fixture: the tree looks clean to git status" '[ -z "$(command git status --porcelain)" ]'
+expect "preflight refuses a helper git is told to assume unchanged" 1 "assume some files unchanged" release-preflight.sh
+command git show HEAD:scripts/lib/changelog.mjs >scripts/lib/changelog.mjs; command git update-index --no-assume-unchanged scripts/lib/changelog.mjs
+check "fixture: the helper is restored and the tree is clean" '[ -z "$(command git status --porcelain)" ] && [ -z "$(command git diff HEAD --name-only)" ]'
+cp .git/info/exclude "$T/exclude.pf"; echo "scripts/lib/ignored-helper.mjs" >>.git/info/exclude; echo "export {}" >scripts/lib/ignored-helper.mjs
+expect "preflight refuses an ignored file under scripts/" 1 "untracked or ignored" release-preflight.sh
+rm scripts/lib/ignored-helper.mjs; cp "$T/exclude.pf" .git/info/exclude
 expect "prepare refuses a GH_REPO naming another repository" 1 "GH_REPO" release-prepare.sh PLAYBOOK_INPUT_BUMP=patch PLAYBOOK_INPUT_MAIN_SHA="$(command git rev-parse HEAD)" GH_REPO=other/x
 TAGIN="PLAYBOOK_INPUT_APPROVED_REPO=o/r PLAYBOOK_INPUT_MERGE_COMMIT=0000000000000000000000000000000000000000"
 expect "tag refuses a GH_REPO naming another repository" 1 "GH_REPO" release-tag.sh PLAYBOOK_INPUT_VERSION=9.9.9 $TAGIN GH_REPO=other/x

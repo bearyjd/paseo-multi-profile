@@ -10,6 +10,9 @@ origin_repo
 # Version tags only: fetching all tags fails once the rolling dev-latest tag has moved.
 git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main 'refs/tags/v*:refs/tags/v*' || die "fetch failed"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] || die "main differs from origin/main: run git pull --ff-only"
+# The clean-tree check above misses a file git is told to assume unchanged or skip, and ignored files.
+# Neither may reach the helpers below: scripts/ and the package files must be exactly what main holds.
+paths_plain "refusing to run the helpers of this checkout" scripts package.json package-lock.json
 [ -f scripts/release.mjs ] || die "scripts/release.mjs is missing"
 run_redacted node scripts/release.mjs lint || die "CHANGELOG.md does not pass the lint"
 
