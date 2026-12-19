@@ -1,13 +1,44 @@
 # paseo-multi-profile
 
-A [Paseo](https://paseo.sh) plugin that separates workspaces into profiles (for example **home** and **work**) on a single daemon. Providers and models are shared; workspaces are not.
+A [Paseo](https://paseo.sh) plugin that separates workspaces into profiles (for example **home** and **work**) on a single daemon. If you use Paseo with many projects, it adds a sidebar view that groups your workspaces by profile and lets you filter to one. Providers and models are shared by all profiles; workspaces are not. Profiles are a label (`profile:<id>`) on each workspace. This is organisation, not access control: anyone who can reach the daemon can open any workspace, and the "All" view shows everything.
 
-- **Sidebar view** "Workspaces by profile": group by profile, filter projects by one profile or show all. The choice is per device.
-- **New workspace field**: pick the profile at creation; it defaults to the one your device is viewing.
-- **Move workspaces** between profiles from the sidebar view.
-- **Optional env separation**: per-profile environment variables (e.g. a separate API key) injected into agents opened in that profile's workspaces.
+## Features
 
-Profiles are a label (`profile:<id>`) on each workspace. This is organisation, not access control.
+- **Sidebar view** "Workspaces by profile": a collapsible tree of profile, project, workspace. Filter to one profile or show all. The choice is per device.
+- **Recent and Pinned views**: chips next to All and each profile. Recent has a limit of 1 to 100 (default 5).
+- **Pin or unpin** a workspace from its row or the workspace header.
+- **New workspace field**: pick the profile at creation; it defaults to the one your device is viewing, and there is a "No profile" option.
+- **Move workspaces** between profiles, or archive them, from the sidebar view (right click or long press).
+- **Profiles screen**: add, rename, remove and reorder profiles, and assign workspaces from a list (works on phones). Home and Work exist by default.
+- **Optional env separation**: per-profile environment variables (e.g. a separate API key) injected into agents opened in that profile's workspaces, optionally limited to listed providers. Changes apply the next time an agent session opens.
+- **Privacy**: the plugin sends nothing to any other service and downloads nothing.
+
+Environment values are stored unencrypted in the daemon's plugin settings on the host, clients connected to the daemon can read them on the Profiles screen, and programs the agent runs can read them. This is not a secret vault.
+
+## Install
+
+Requires Paseo 0.17.4 or later.
+
+```bash
+paseo plugin install github:bearyjd/paseo-multi-profile
+```
+
+Then enable the view in **Settings > Sidebar > Sidebar view**. A **Profiles** item appears in the sidebar header.
+
+To pin a stable version, add `--ref` with a release tag (see [Dev and pinning](#dev-and-pinning)). Without `--ref`, the install follows the default branch.
+
+## How profiles, Recent and Pinned work
+
+- **Profiles**: each workspace carries at most one profile label. Open the Profiles screen to manage profiles and assign workspaces. Profile ids start with a lowercase letter, then lowercase letters, digits, `_` or `-`.
+- **Unassigned and mixed projects**: projects with no assigned workspace appear under "Unassigned". A project whose workspaces are in several profiles appears whole under "Multiple profiles", and choosing one of those profiles shows the whole project.
+- **Recent**: the workspaces you opened most recently on this device. The number shown is the Recent limit, set on the Profiles screen.
+- **Pinned**: workspaces you pinned, using the pin button on a workspace row or in the workspace header.
+- **Removing a profile** reports how many workspaces had the label cleared.
+
+## Per device versus per host
+
+- **Per host** (shared by every client of the daemon): the list of profiles, their names, icons and order, and their environment variables.
+- **Per device**: the selected profile, the show-unassigned flag, collapsed tree nodes, the Recent limit, and the visit history that Recent uses.
 
 ## Screenshots
 
@@ -17,13 +48,14 @@ Sample data only.
 | --- | --- | --- |
 | ![Sidebar tree grouped by profile](assets/screenshots/sidebar-tree.png) | ![Right click menu on a workspace](assets/screenshots/workspace-menu.png) | ![Profiles screen with assignment list](assets/screenshots/profiles-screen.png) |
 
-## Install
+<!-- TODO: capture the sidebar with the Recent chip selected (sample data only) -->
+<!-- TODO: capture the sidebar with the Pinned chip selected (sample data only) -->
+<!-- TODO: capture the pin button in a workspace header (sample data only) -->
+<!-- TODO: capture the Profiles screen showing the Recent limit field (sample data only) -->
 
-```bash
-paseo plugin install github:bearyjd/paseo-multi-profile
-```
+## Changelog
 
-Then enable the view in **Settings > Sidebar > Sidebar view**.
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Releases
 
