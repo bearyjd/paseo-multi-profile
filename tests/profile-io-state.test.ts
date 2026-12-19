@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ApplyController,
+  announcementFor,
   applyBlockReason,
+  applyPress,
   initialProfileIoState,
+  resolveEditing,
   profileIoReducer,
   type ProfileIoAction,
   type ProfileIoState,
@@ -145,7 +148,7 @@ describe("ApplyController", () => {
   it("a refused save reloads, and says so", async () => {
     const reload = vi.fn(async () => {});
     const controller = new ApplyController({ save: async () => false, reload });
-    const outcome = await controller.apply(next);
+    const outcome = await controller.apply(next, "r1");
     expect(reload).toHaveBeenCalledOnce();
     expect(outcome).toEqual({
       status: "refused",
@@ -161,7 +164,7 @@ describe("ApplyController", () => {
         throw new Error("offline");
       },
     });
-    const outcome = await controller.apply(next);
+    const outcome = await controller.apply(next, "r1");
     expect(outcome.status).toBe("refused");
     expect(outcome.status === "refused" && outcome.message).toContain("Could not reload the profiles either.");
   });
@@ -173,16 +176,16 @@ describe("ApplyController", () => {
       },
       reload: async () => {},
     });
-    expect(await controller.apply(next)).toEqual({ status: "failed", message: "exploded" });
+    expect(await controller.apply(next, "r1")).toEqual({ status: "failed", message: "exploded" });
   });
 
   it("a second apply while one is pending does not save twice", async () => {
     let release: (ok: boolean) => void = () => {};
     const save = vi.fn(() => new Promise<boolean>((resolve) => (release = resolve)));
     const controller = new ApplyController({ save, reload: async () => {} });
-    const first = controller.apply(next);
+    const first = controller.apply(next, "r1");
     expect(controller.busy).toBe(true);
-    expect(await controller.apply(next)).toEqual({ status: "busy" });
+    expect(await controller.apply(next, "r1")).toEqual({ status: "busy" });
     release(true);
     expect(await first).toEqual({ status: "saved" });
     expect(save).toHaveBeenCalledOnce();
@@ -191,7 +194,7 @@ describe("ApplyController", () => {
 
   it("writes only the profiles list through the one save call", async () => {
     const save = vi.fn(async (_next: Profile[]) => true);
-    await new ApplyController({ save, reload: async () => {} }).apply(next);
+    await new ApplyController({ save, reload: async () => {} }).apply(next, "r1");
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0][0]).toBe(next);
   });
@@ -245,5 +248,42 @@ describe("device settings", () => {
   it("removal falls back to All and restoration returns the stored selection", () => {
     expect(resolveActive("work", [home])).toBe(ALL_PROFILES);
     expect(resolveActive("work", [home, work])).toBe("work");
+  });
+});
+
+describe("review fixes (state)", () => {
+  it("binds the save to the revision the plan was computed against", async () => {
+    const save = vi.fn(async (_next: Profile[], _revision: string) => true);
+    await new ApplyController({ save, reload: async () => {} }).apply([home], "rev-7");
+    expect(save.mock.calls[0][1]).toBe("rev-7");
+  });
+
+  it("leaves the editor when its profile is gone", () => {
+    expect(resolveEditing("work", ["home"])).toBeNull();
+    expect(resolveEditing("home", ["home"])).toBe("home");
+    expect(resolveEditing(null, ["home"])).toBeNull();
+  });
+
+  it("Apply asks again whenever there is a confirmation text", () => {
+    expect(applyPress("Replace?")).toBe("confirm");
+    expect(applyPress(null)).toBe("apply");
+  });
+
+  it("announces a valid Check and a planning failure", () => {
+    const profiles = imported([{ id: "home", name: "H" }]);
+    const state = checked("x", profiles);
+    const plan = planImport([], profiles, "merge", new Set());
+    expect(announcementFor(state, plan)).toMatch(/^Checked\. Will add 1/);
+    const failed = planImport([], imported(Array.from({ length: 150 }, (_, i) => ({ id: `p${i}`, name: "n" }))), "merge", new Set());
+    const many = planImport(
+      Array.from({ length: 150 }, (_, i) => ({ ...home, id: `q${i}` })),
+      imported(Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, name: "n" }))),
+      "merge",
+      new Set(),
+    );
+    expect(failed.ok).toBe(true);
+    expect(many.ok).toBe(false);
+    expect(announcementFor(state, many)).toMatch(/limit is 200/);
+    expect(announcementFor(initialProfileIoState, null)).toBeNull();
   });
 });

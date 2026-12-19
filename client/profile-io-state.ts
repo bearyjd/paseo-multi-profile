@@ -1,4 +1,4 @@
-import type { ImportMode, ImportedProfile } from "../shared/profile-io";
+import { type ImportMode, type ImportedProfile, type PlanResult, describePlan } from "../shared/profile-io";
 import type { Profile } from "../shared/profiles";
 
 /**
@@ -139,6 +139,25 @@ export function applyBlockReason(
   return null;
 }
 
+/** What the Apply button does: ask again first when the plan has a confirmation text. */
+export function applyPress(confirmation: string | null): "confirm" | "apply" {
+  return confirmation ? "confirm" : "apply";
+}
+
+/** The editor id to keep: null when that profile no longer exists in the list. */
+export function resolveEditing(editing: string | null, ids: readonly string[]): string | null {
+  return editing !== null && ids.includes(editing) ? editing : null;
+}
+
+/** The one message a screen reader should hear for the card now, or null. */
+export function announcementFor(state: ProfileIoState, plan: PlanResult | null): string | null {
+  const first = state.resultMessage ?? state.applyError ?? state.errors[0];
+  if (first) return first;
+  if (!plan) return null;
+  if (!plan.ok) return plan.message;
+  return `Checked. ${describePlan(plan, state.mode).join(" ")}`;
+}
+
 export type ApplyOutcome =
   | { status: "busy" }
   | { status: "saved" }
@@ -154,7 +173,7 @@ export class ApplyController {
 
   constructor(
     private readonly deps: {
-      save(next: Profile[]): Promise<boolean>;
+      save(next: Profile[], revision: string): Promise<boolean>;
       reload(): Promise<void>;
     },
   ) {}
@@ -163,11 +182,12 @@ export class ApplyController {
     return this.pending;
   }
 
-  async apply(next: Profile[]): Promise<ApplyOutcome> {
+  /** `revision` is the one the plan was computed against; the host refuses it if newer. */
+  async apply(next: Profile[], revision: string): Promise<ApplyOutcome> {
     if (this.pending) return { status: "busy" };
     this.pending = true;
     try {
-      const saved = await this.deps.save(next);
+      const saved = await this.deps.save(next, revision);
       if (saved) return { status: "saved" };
       let message =
         "Not imported. Profiles changed on another device or could not be saved. Your text is kept; press Check and try again.";

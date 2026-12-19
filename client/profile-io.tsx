@@ -17,7 +17,9 @@ import {
   type ApplyController,
   type ProfileIoAction,
   type ProfileIoState,
+  announcementFor,
   applyBlockReason,
+  applyPress,
 } from "./profile-io-state";
 
 const MONO = { fontFamily: "monospace" } as const;
@@ -75,6 +77,7 @@ export function ProfileIoCard({
   controller,
   inUse,
   editing,
+  revision,
 }: {
   profiles: readonly Profile[];
   theme: PluginScreenProps["theme"];
@@ -84,6 +87,8 @@ export function ProfileIoCard({
   controller: ApplyController;
   inUse: ReadonlySet<string>;
   editing: boolean;
+  /** The settings revision `profiles` was read at; the save is bound to it. */
+  revision: string;
 }) {
   const toast = useToast();
   const colors = theme.colors;
@@ -107,10 +112,10 @@ export function ProfileIoCard({
   const blocked = applyBlockReason(io, { editing, nothingToChange: !!okPlan && !okPlan.changed });
   const applyBlocked = blocked !== null || !okPlan;
 
+  const announcement = announcementFor(io, plan);
   useEffect(() => {
-    const message = io.resultMessage ?? io.applyError ?? io.errors[0];
-    if (message) void AccessibilityInfo.announceForAccessibility(message);
-  }, [io.resultMessage, io.applyError, io.errors]);
+    if (announcement) void AccessibilityInfo.announceForAccessibility(announcement);
+  }, [announcement]);
 
   function createExport() {
     const built = buildExport(profiles, io.includeEnv);
@@ -145,7 +150,7 @@ export function ProfileIoCard({
     const submitted = io.importText;
     const mode = io.mode;
     dispatch({ type: "applyStarted" });
-    const outcome = await controller.apply(okPlan.result);
+    const outcome = await controller.apply(okPlan.result, revision);
     if (outcome.status === "saved") {
       dispatch({ type: "applySucceeded", submitted, message: importedSummary(okPlan, mode) });
       toast.show("Profiles imported.");
@@ -304,7 +309,7 @@ export function ProfileIoCard({
             label={applyLabel}
             theme={theme}
             disabled={applyBlocked}
-            onPress={() => (confirmation ? dispatch({ type: "requestConfirm" }) : void apply())}
+            onPress={() => (applyPress(confirmation) === "confirm" ? dispatch({ type: "requestConfirm" }) : void apply())}
           />
         ) : null}
       </View>

@@ -37,8 +37,11 @@ export type ParseResult = { ok: true; profiles: ImportedProfile[] } | { ok: fals
 export interface EnvChange {
   id: string;
   name: string;
-  /** removed: profile dropped by Replace. replaced: env differs. cleared: document env is empty. */
-  kind: "removed" | "replaced" | "cleared";
+  /**
+   * removed: profile dropped by Replace. replaced: env differs. cleared: document env is empty.
+   * broadened: env kept but its provider restriction is lifted or widened.
+   */
+  kind: "removed" | "replaced" | "cleared" | "broadened";
   /** Number of stored variables that would be lost or overwritten. */
   count: number;
 }
@@ -103,7 +106,11 @@ function profileProblems(profile: Profile, forExport: boolean): Problem[] {
   if (lossy) problems.push("envValue");
   const trimmed = profile.envProviders.map((item) => item.trim());
   // Import trims and de-duplicates providers as the editor does; export refuses what it would change.
-  if (trimmed.some((item) => item === "") || (forExport && new Set(trimmed).size !== trimmed.length)) {
+  // A comma cannot survive the editor's comma-separated field, so it would change on a later edit.
+  if (
+    trimmed.some((item) => item === "" || item.includes(",")) ||
+    (forExport && new Set(trimmed).size !== trimmed.length)
+  ) {
     problems.push("providers");
   }
   return problems;
@@ -115,14 +122,14 @@ const IMPORT_REASON: Record<Problem, string> = {
     "an environment variable name is not valid. Names use letters, digits and _, and do not start with a digit.",
   envValue:
     "an environment value has a line break or starts or ends with a space, which this app cannot keep. Remove it from the text and set the variable on the Profiles screen.",
-  providers: "a provider name is blank.",
+  providers: "a provider name is blank or contains a comma.",
 };
 
 const EXPORT_REASON: Record<Problem, string> = {
   name: "the name is empty",
   envKey: "an environment variable name is not valid",
   envValue: "an environment value has a line break or an edge space",
-  providers: "the provider list has a blank or repeated entry",
+  providers: "the provider list has a blank, repeated or comma entry",
 };
 
 const tooLargeText = (size: number) =>
@@ -272,6 +279,13 @@ function sameEnv(a: Record<string, string>, b: Record<string, string>): boolean 
   return keys.length === Object.keys(b).length && keys.every((key) => hasOwn(b, key) && a[key] === b[key]);
 }
 
+/** True when `next` lets the environment reach a provider that `before` did not. [] means all. */
+function broadensProviders(before: readonly string[], next: readonly string[]): boolean {
+  if (before.length === 0) return false;
+  if (next.length === 0) return true;
+  return next.some((item) => !before.includes(item));
+}
+
 /** The profile the text describes, keeping a stored profile's environment when the text has none. */
 function fromDocument(entry: ImportedProfile, stored: Profile | undefined): Profile {
   const { hasEnv, ...fields } = entry;
@@ -294,6 +308,12 @@ export function planImport(
   inUse: ReadonlySet<string>,
 ): PlanResult {
   const stored = new Map(current.map((profile) => [profile.id, profile]));
+  if (stored.size !== current.length) {
+    return {
+      ok: false,
+      message: "Two stored profiles share an id. Remove or fix one on this screen before importing.",
+    };
+  }
   const incoming = new Map<string, Profile>();
   let added = 0;
   let updated = 0;
@@ -312,13 +332,18 @@ export function planImport(
     if (profilesEqual(next, before)) unchanged += 1;
     else updated += 1;
     const had = Object.keys(before.env).length;
-    if (entry.hasEnv && had > 0 && !sameEnv(next.env, before.env)) {
-      envChanges.push({
-        id: entry.id,
-        name: next.name,
-        kind: Object.keys(next.env).length === 0 ? "cleared" : "replaced",
-        count: had,
-      });
+    if (entry.hasEnv && had > 0) {
+      // The stored name: the profile whose values are at risk, whatever the text calls it.
+      if (!sameEnv(next.env, before.env)) {
+        envChanges.push({
+          id: entry.id,
+          name: before.name,
+          kind: Object.keys(next.env).length === 0 ? "cleared" : "replaced",
+          count: had,
+        });
+      } else if (broadensProviders(before.envProviders, next.envProviders)) {
+        envChanges.push({ id: entry.id, name: before.name, kind: "broadened", count: had });
+      }
     }
   }
 
@@ -343,6 +368,9 @@ export function planImport(
       ok: false,
       message: `Merging would give ${result.length} profiles; the limit is ${PROFILE_IO_MAX_PROFILES}.`,
     };
+  }
+  if (new Set(result.map((profile) => profile.id)).size !== result.length) {
+    return { ok: false, message: "These profiles cannot be saved: two share an id." };
   }
   if (!profilesSettings.schema.safeParse({ profiles: result }).success) {
     return { ok: false, message: "These profiles cannot be saved." };
@@ -381,7 +409,7 @@ export function envWarning(plan: ImportPlan): string | null {
     const removed = plan.envChanges.filter((change) => change.kind === "removed");
     return `Replace deletes the environment values of ${removed.length} removed profile(s): ${formatNames(removed.map((change) => change.name))}. They cannot be recovered from this app.`;
   }
-  return `Existing environment values will be overwritten or deleted for: ${formatNames(plan.envChanges.map((change) => change.name))}.`;
+  return `Existing environment values will be overwritten, deleted or made available to more providers for: ${formatNames(plan.envChanges.map((change) => change.name))}.`;
 }
 
 function labelWarning(plan: ImportPlan): string | null {

@@ -3,6 +3,7 @@ import {
   PROFILE_IO_FORMAT,
   PROFILE_IO_MAX_CHARS,
   PROFILE_IO_MAX_PROFILES,
+  envWarning,
   buildExport,
   parseProfileDocument,
   planImport,
@@ -442,5 +443,69 @@ describe("planImport", () => {
   it("uses profilesEqual for unchanged", () => {
     const result = plan([home, work], imported(defaults, true), "merge");
     expect(result.result.every((p, i) => profilesEqual(p, defaults[i]))).toBe(true);
+  });
+});
+
+describe("review fixes (planning)", () => {
+  const doc = (profiles: unknown[], includesEnv: boolean) => {
+    const r = parseProfileDocument(JSON.stringify({ format: PROFILE_IO_FORMAT, version: 1, includesEnv, profiles }));
+    if (!r.ok) throw new Error(r.errors.join());
+    return r.profiles;
+  };
+  const stored = (id: string, name: string, env: Record<string, string>, envProviders: string[] = []): Profile => ({
+    id,
+    name,
+    icon: "User",
+    env,
+    envProviders,
+  });
+
+  it("refuses a stored list with duplicate ids", () => {
+    const plan = planImport(
+      [stored("work", "Work", { A: "1" }), stored("work", "Work", { B: "2" })],
+      doc([{ id: "work", name: "W", env: {}, envProviders: [] }], true),
+      "merge",
+      new Set(),
+    );
+    expect(plan.ok).toBe(false);
+  });
+
+  it("flags widening a provider restriction as an environment change", () => {
+    const current = [stored("work", "Work", { A: "1" }, ["claude"])];
+    const plan = planImport(current, doc([{ id: "work", name: "Work", env: { A: "1" }, envProviders: [] }], true), "merge", new Set());
+    expect(plan.ok && plan.envChanges).toEqual([{ id: "work", name: "Work", kind: "broadened", count: 1 }]);
+    const narrow = planImport(
+      [stored("work", "Work", { A: "1" }, [])],
+      doc([{ id: "work", name: "Work", env: { A: "1" }, envProviders: ["claude"] }], true),
+      "merge",
+      new Set(),
+    );
+    expect(narrow.ok && narrow.envChanges).toEqual([]);
+  });
+
+  it("names the stored profile, not the imported name, in the warning", () => {
+    const plan = planImport(
+      [stored("work", "Work", { A: "1" })],
+      doc([{ id: "work", name: "Personal", env: {}, envProviders: [] }], true),
+      "merge",
+      new Set(),
+    );
+    expect(plan.ok && plan.envChanges[0].name).toBe("Work");
+    expect(plan.ok && envWarning(plan)).toContain("Work");
+    expect(plan.ok && envWarning(plan)).not.toContain("Personal");
+  });
+
+  it("rejects provider entries the editor would split", () => {
+    const r = parseProfileDocument(
+      JSON.stringify({
+        format: PROFILE_IO_FORMAT,
+        version: 1,
+        includesEnv: true,
+        profiles: [{ id: "a", name: "A", env: {}, envProviders: [","] }],
+      }),
+    );
+    expect(r.ok).toBe(false);
+    const built = buildExport([stored("a", "A", {}, ["x,y"])], true);
+    expect(built.ok).toBe(false);
   });
 });

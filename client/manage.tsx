@@ -9,7 +9,7 @@ import {
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { assignProfile } from "./assign";
 import { ProfileIoCard } from "./profile-io";
-import { ApplyController, initialProfileIoState, profileIoReducer } from "./profile-io-state";
+import { ApplyController, initialProfileIoState, profileIoReducer, resolveEditing } from "./profile-io-state";
 import { removalMessage } from "./project-sections";
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
@@ -150,10 +150,10 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   // Draft state of the Back up and move profiles card. It lives here, above the loading and error
   // returns below, because those returns unmount every child and would lose a pasted text.
   const [io, dispatchIo] = useReducer(profileIoReducer, initialProfileIoState);
-  const ioWrites = useRef<{ save(next: Profile[]): Promise<boolean>; reload(): Promise<void> } | null>(null);
+  const ioWrites = useRef<{ save(next: Profile[], revision: string): Promise<boolean>; reload(): Promise<void> } | null>(null);
   const ioController = useRef<ApplyController | null>(null);
   ioController.current ??= new ApplyController({
-    save: (next) => ioWrites.current!.save(next),
+    save: (next, revision) => ioWrites.current!.save(next, revision),
     reload: () => ioWrites.current!.reload(),
   });
   /** The profile as it was when the editor opened, to notice another client changing it. */
@@ -175,6 +175,11 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     if (previousKey.current !== profilesKey) dispatchIo({ type: "listChanged" });
     previousKey.current = profilesKey;
   }, [profilesKey]);
+  const profileIds = state.status === "ready" ? state.values.profiles.map((profile) => profile.id) : null;
+  useEffect(() => {
+    // The profile being edited was removed here or on another device: leave the editor.
+    if (profileIds && resolveEditing(editing, profileIds) === null && editing !== null) setEditing(null);
+  }, [editing, profilesKey]);
   useEffect(() => {
     if (editing !== null) dispatchIo({ type: "editorOpened" });
   }, [editing]);
@@ -219,7 +224,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
 
   const profiles = state.values.profiles;
   ioWrites.current = {
-    save: (next) => state.save({ profiles: next }, state.revision),
+    save: (next, revision) => state.save({ profiles: next }, revision),
     reload: () => state.reload(),
   };
   const recentLimitValue = Number(recentLimit);
@@ -561,7 +566,8 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
         dispatch={dispatchIo}
         controller={ioController.current}
         inUse={inUse}
-        editing={editing !== null}
+        editing={resolveEditing(editing, profiles.map((profile) => profile.id)) !== null}
+        revision={state.revision}
       />
       <Text style={[styles.h, { marginTop: 8 }]}>Assign workspaces</Text>
       <Text style={styles.muted}>

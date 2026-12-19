@@ -31,6 +31,31 @@ describe("profile import and export source checks", () => {
     expect(read("client/profile-io.tsx")).not.toMatch(/\.save\(/);
   });
 
+  it("the real write adapter saves only profiles, against the plan's revision", () => {
+    const source = read("client/manage.tsx");
+    const start = source.indexOf("ioWrites.current = {");
+    expect(start).toBeGreaterThan(-1);
+    const adapter = source.slice(start, source.indexOf("};", start));
+    expect(adapter).toContain("state.save({ profiles: next }, revision)");
+    expect(adapter).not.toMatch(/Settings|state\.revision/);
+    expect(source).toContain("revision={state.revision}");
+  });
+
+  it("the card applies through the controller with its revision and guards the press", () => {
+    const card = read("client/profile-io.tsx");
+    expect(card).toMatch(/controller\.apply\(okPlan\.result, revision\)/);
+    expect(card).toMatch(/applyPress\(confirmation\) === "confirm"/);
+    expect(card).toMatch(/announcementFor\(io, plan\)/);
+    expect(card).toMatch(/io\.includeEnv \?[\s\S]*accessibilityRole="alert"[\s\S]*API keys/);
+  });
+
+  it("the screen cancels confirmation on list change or editor open, and leaves a removed editor", () => {
+    const source = read("client/manage.tsx");
+    expect(source).toMatch(/dispatchIo\(\{ type: "listChanged" \}\)/);
+    expect(source).toMatch(/dispatchIo\(\{ type: "editorOpened" \}\)/);
+    expect(source).toMatch(/resolveEditing\(editing, profileIds\) === null[\s\S]*setEditing\(null\)/);
+  });
+
   it("client files contain none of the browser-only names the CI audit greps for", () => {
     const pattern = /document\.|window\.|localStorage|navigator\.|className=|onClick=/;
     const walk = (dir) =>
