@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ApplyController,
   EDITOR_REMOVED_MESSAGE,
-  announcementFor,
+  checkAnnouncement,
+  confirmationSatisfied,
   confirmationShown,
+  retryReload,
   editBlocked,
   listChangeAction,
   unavailableNotes,
@@ -17,6 +19,7 @@ import {
 } from "../client/profile-io-state";
 import {
   PROFILE_IO_FORMAT,
+  confirmationKey,
   confirmationText,
   describePlan,
   parseProfileDocument,
@@ -40,10 +43,11 @@ function imported(profiles: unknown[], includesEnv = false): ImportedProfile[] {
   return result.profiles;
 }
 
+const ASK = { type: "requestConfirm", key: "k", announce: "Replace?" } as const;
 const checked = (text: string, profiles = imported([{ id: "home", name: "H" }])) =>
   run([
     { type: "setText", text },
-    { type: "checkOk", profiles },
+    { type: "checkOk", profiles, announce: "Checked." },
   ]);
 
 describe("profileIoReducer", () => {
@@ -54,7 +58,7 @@ describe("profileIoReducer", () => {
       importText: "",
       mode: "merge",
       checked: null,
-      confirming: false,
+      confirming: null,
       applying: false,
     });
   });
@@ -83,17 +87,17 @@ describe("profileIoReducer", () => {
   it("a state kept across loading or error transitions keeps its text, mode and check", () => {
     // The owner lives above the status early returns, so these transitions only send listChanged.
     let state = run([{ type: "setMode", mode: "replace" }], checked("keep me"));
-    state = run([{ type: "requestConfirm" }], state);
-    expect(state.confirming).toBe(true);
+    state = run([ASK], state);
+    expect(state.confirming).toBe("k");
     for (const _ of ["loading", "ready", "error", "ready"]) state = profileIoReducer(state, { type: "listChanged" });
-    expect(state).toMatchObject({ importText: "keep me", mode: "replace", confirming: false });
+    expect(state).toMatchObject({ importText: "keep me", mode: "replace", confirming: null });
     expect(state.checked).not.toBeNull();
   });
 
   it("opening an editor cancels a pending confirmation and a list change cancels it too", () => {
-    const pending = run([{ type: "requestConfirm" }], checked("x"));
-    expect(profileIoReducer(pending, { type: "editorOpened" }).confirming).toBe(false);
-    expect(profileIoReducer(pending, { type: "listChanged" }).confirming).toBe(false);
+    const pending = run([ASK], checked("x"));
+    expect(profileIoReducer(pending, { type: "editorOpened" }).confirming).toBeNull();
+    expect(profileIoReducer(pending, { type: "listChanged" }).confirming).toBeNull();
     expect(profileIoReducer(pending, { type: "listChanged" }).checked).not.toBeNull();
   });
 
@@ -112,7 +116,7 @@ describe("profileIoReducer", () => {
     expect(state.applying).toBe(true);
     expect(profileIoReducer(state, { type: "setText", text: "other" })).toBe(state);
     expect(profileIoReducer(state, { type: "setMode", mode: "replace" })).toBe(state);
-    expect(profileIoReducer(state, { type: "requestConfirm" })).toBe(state);
+    expect(profileIoReducer(state, ASK)).toBe(state);
   });
 
   it("clears the field after success only when it still holds the submitted text", () => {
@@ -274,22 +278,16 @@ describe("review fixes (state)", () => {
     expect(applyPress(null)).toBe("apply");
   });
 
-  it("announces a valid Check and a planning failure", () => {
+  it("describes a valid Check and a planning failure for screen readers", () => {
     const profiles = imported([{ id: "home", name: "H" }]);
-    const state = checked("x", profiles);
-    const plan = planImport([], profiles, "merge", new Set());
-    expect(announcementFor(state, plan)).toMatch(/^Checked\. Will add 1/);
-    const failed = planImport([], imported(Array.from({ length: 150 }, (_, i) => ({ id: `p${i}`, name: "n" }))), "merge", new Set());
+    expect(checkAnnouncement(planImport([], profiles, "merge", new Set()), "merge")).toMatch(/^Checked\. Will add 1/);
     const many = planImport(
       Array.from({ length: 150 }, (_, i) => ({ ...home, id: `q${i}` })),
       imported(Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, name: "n" }))),
       "merge",
       new Set(),
     );
-    expect(failed.ok).toBe(true);
-    expect(many.ok).toBe(false);
-    expect(announcementFor(state, many)).toMatch(/limit is 200/);
-    expect(announcementFor(initialProfileIoState, null)).toBeNull();
+    expect(checkAnnouncement(many, "merge")).toMatch(/limit is 200/);
   });
 });
 
@@ -310,19 +308,56 @@ describe("review fixes (round 2)", () => {
     expect(profileIoReducer(gone, { type: "copyFailed", seq: 1 })).toBe(gone);
   });
 
-  it("announces every validation problem and the confirmation while it is asked", () => {
+  it("every completed action announces, and a repeat of the same text announces again", () => {
     const failed = run([{ type: "checkFailed", errors: ["Profile 1: a", "Profile 2: b"] }]);
-    expect(announcementFor(failed, null)).toBe("Profile 1: a Profile 2: b");
-    const asked = run([{ type: "requestConfirm" }], checked("t"));
-    expect(announcementFor(asked, null, "Replace 2 profile(s)?")).toBe("Replace 2 profile(s)?");
-    expect(announcementFor(checked("t"), null, "Replace?")).toBeNull();
+    expect(failed.announcement).toEqual({ seq: 1, text: "Profile 1: a Profile 2: b" });
+    const again = profileIoReducer(failed, { type: "checkFailed", errors: ["Profile 1: a", "Profile 2: b"] });
+    expect(again.announcement).toEqual({ seq: 2, text: "Profile 1: a Profile 2: b" });
+    const asked = run([ASK], checked("t"));
+    expect(asked.announcement?.text).toBe("Replace?");
+    const refused = run([{ type: "applyRefused", message: "Not imported. Changed." }], asked);
+    expect(refused.announcement?.text).toBe("Not imported. Changed.");
+    expect(refused.announcement!.seq).toBeGreaterThan(asked.announcement!.seq);
+    expect(run([{ type: "applyFailed", message: "boom" }], asked).announcement?.text).toBe("Not imported. boom");
+    expect(run([{ type: "applySucceeded", submitted: "t", message: "Imported: 1." }], asked).announcement?.text).toBe(
+      "Imported: 1.",
+    );
   });
 
-  it("a stale confirming flag does not hide the buttons", () => {
-    const asked = run([{ type: "requestConfirm" }], checked("t"));
-    expect(confirmationShown(asked, "Replace?")).toBe(true);
+  it("a confirmation answered for one plan does not authorize another", () => {
+    const asked = run([{ ...ASK, key: "A" }], checked("t"));
+    expect(confirmationShown(asked, "A")).toBe(true);
+    expect(confirmationSatisfied(asked, "A")).toBe(true);
+    // Another device added a label: the plan's key changed while the answer stood.
+    expect(confirmationShown(asked, "B")).toBe(false);
+    expect(confirmationSatisfied(asked, "B")).toBe(false);
+    expect(confirmationSatisfied(checked("t"), "A")).toBe(false);
+    expect(confirmationSatisfied(checked("t"), null)).toBe(true);
     expect(confirmationShown(asked, null)).toBe(false);
-    expect(confirmationShown(checked("t"), "Replace?")).toBe(false);
+  });
+
+  it("the key follows the affected profiles, not only the wording", () => {
+    const doc = imported([{ id: "work", name: "Work" }]);
+    const before = planImport([], doc, "merge", new Set());
+    const after = planImport([], doc, "merge", new Set(["work"]));
+    if (!before.ok || !after.ok) throw new Error("plan");
+    expect(confirmationKey(before, "merge")).toBeNull();
+    expect(confirmationKey(after, "merge")).not.toBeNull();
+    const renamed = planImport([], imported([{ id: "other", name: "Work" }]), "merge", new Set(["other"]));
+    if (!renamed.ok) throw new Error("plan");
+    expect(confirmationText(renamed, "merge")).toBe(confirmationText(after, "merge"));
+    expect(confirmationKey(renamed, "merge")).not.toBe(confirmationKey(after, "merge"));
+  });
+
+  it("a list change clears a failed export's message too", () => {
+    const failed = run([{ type: "exportFailed", message: "bad profile" }]);
+    expect(failed.exportError).toBe("bad profile");
+    expect(profileIoReducer(failed, { type: "listChanged" }).exportError).toBeNull();
+  });
+
+  it("a failed reload gives a message instead of rejecting", async () => {
+    expect(await retryReload(async () => {})).toBeNull();
+    expect(await retryReload(() => Promise.reject(new Error("offline")))).toMatch(/Could not reload/);
   });
 
   it("the editor cannot open while an import is saving", () => {
@@ -333,13 +368,13 @@ describe("review fixes (round 2)", () => {
   it("follows the real loading, error and ready transitions of the settings", () => {
     // The screen's key: the revision while ready, null otherwise.
     const statuses: (string | null)[] = ["r1", null, "r1", null, "r1", "r2"];
-    let state = run([{ type: "requestConfirm" }], run([{ type: "setMode", mode: "replace" }], checked("keep me")));
+    let state = run([ASK], run([{ type: "setMode", mode: "replace" }], checked("keep me")));
     const seen: boolean[] = [];
     for (let i = 1; i < statuses.length; i++) {
       const action = listChangeAction(statuses[i - 1], statuses[i]);
       seen.push(action !== null);
       if (action) state = profileIoReducer(state, action);
-      if (i === 1) expect(state.confirming).toBe(false);
+      if (i === 1) expect(state.confirming).toBeNull();
     }
     expect(seen).toEqual([true, true, true, true, true]);
     expect(listChangeAction("r1", "r1")).toBeNull();

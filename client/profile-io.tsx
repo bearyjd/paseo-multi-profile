@@ -1,10 +1,12 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { type Dispatch, useEffect, useMemo } from "react";
-import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import {
+  type ImportMode,
   PROFILE_IO_MAX_CHARS,
   buildExport,
+  confirmationKey,
   confirmationText,
   describePlan,
   exportSummary,
@@ -17,9 +19,10 @@ import {
   type ApplyController,
   type ProfileIoAction,
   type ProfileIoState,
-  announcementFor,
   applyBlockReason,
   applyPress,
+  checkAnnouncement,
+  confirmationSatisfied,
   confirmationShown,
 } from "./profile-io-state";
 
@@ -110,20 +113,16 @@ export function ProfileIoCard({
   );
   const okPlan = plan && plan.ok ? plan : null;
   const confirmation = okPlan ? confirmationText(okPlan, io.mode) : null;
+  const key = okPlan ? confirmationKey(okPlan, io.mode) : null;
   const blocked = applyBlockReason(io, { editing, nothingToChange: !!okPlan && !okPlan.changed });
   const applyBlocked = blocked !== null || !okPlan;
 
-  const announcement = announcementFor(io, plan, confirmation);
+  const asking = confirmationShown(io, key);
   useEffect(() => {
-    // Android already announces the live regions below; announcing again would say it twice.
-    if (announcement && Platform.OS !== "android") void AccessibilityInfo.announceForAccessibility(announcement);
-  }, [announcement]);
-  const asking = confirmationShown(io, confirmation);
-  useEffect(() => {
-    // The confirmation went away underneath (for instance another device removed the label):
-    // drop the flag, so it cannot come back already answered.
-    if (io.confirming && confirmation === null) dispatch({ type: "cancelConfirm" });
-  }, [io.confirming, confirmation, dispatch]);
+    // The confirmation changed underneath (another device added or removed a label): drop the
+    // answer, so it cannot authorize the new plan. Screen-reader messages are sent by the screen.
+    if (io.confirming !== null && io.confirming !== key) dispatch({ type: "cancelConfirm" });
+  }, [io.confirming, key, dispatch]);
 
   function createExport() {
     const built = buildExport(profiles, io.includeEnv);
@@ -152,11 +151,26 @@ export function ProfileIoCard({
 
   function check() {
     const result = parseProfileDocument(io.importText);
-    dispatch(result.ok ? { type: "checkOk", profiles: result.profiles } : { type: "checkFailed", errors: result.errors });
+    dispatch(
+      result.ok
+        ? {
+            type: "checkOk",
+            profiles: result.profiles,
+            announce: checkAnnouncement(planImport(profiles, result.profiles, io.mode, inUse), io.mode),
+          }
+        : { type: "checkFailed", errors: result.errors },
+    );
+  }
+
+  function chooseMode(mode: ImportMode) {
+    const announce = io.checked
+      ? checkAnnouncement(planImport(profiles, io.checked, mode, inUse), mode)
+      : undefined;
+    dispatch({ type: "setMode", mode, announce });
   }
 
   async function apply() {
-    if (!okPlan || applyBlocked || controller.busy) return;
+    if (!okPlan || applyBlocked || controller.busy || !confirmationSatisfied(io, key)) return;
     const submitted = io.importText;
     const mode = io.mode;
     dispatch({ type: "applyStarted" });
@@ -295,7 +309,7 @@ export function ProfileIoCard({
           tone="plain"
           selected={io.mode === "merge"}
           disabled={io.applying}
-          onPress={() => dispatch({ type: "setMode", mode: "merge" })}
+          onPress={() => chooseMode("merge")}
         />
         <Button
           label="Replace"
@@ -303,7 +317,7 @@ export function ProfileIoCard({
           tone="plain"
           selected={io.mode === "replace"}
           disabled={io.applying}
-          onPress={() => dispatch({ type: "setMode", mode: "replace" })}
+          onPress={() => chooseMode("replace")}
         />
       </View>
       <Text style={muted}>{modeHelp}</Text>
@@ -319,7 +333,9 @@ export function ProfileIoCard({
             label={applyLabel}
             theme={theme}
             disabled={applyBlocked}
-            onPress={() => (applyPress(confirmation) === "confirm" ? dispatch({ type: "requestConfirm" }) : void apply())}
+            onPress={() => (applyPress(confirmation) === "confirm" && key !== null && confirmation !== null
+                  ? dispatch({ type: "requestConfirm", key, announce: confirmation })
+                  : void apply())}
           />
         ) : null}
       </View>

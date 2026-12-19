@@ -19,10 +19,13 @@ export interface ProfileIoState {
   /** The validated profiles for the text as it was checked. Null until a Check succeeds. */
   checked: ImportedProfile[] | null;
   errors: string[];
-  confirming: boolean;
+  /** The confirmation key the user was asked to answer, or null. Valid only while it equals the plan's key. */
+  confirming: string | null;
   applying: boolean;
   resultMessage: string | null;
   applyError: string | null;
+  /** The last completed action's message for screen readers. A new seq makes the same text announce again. */
+  announcement: { seq: number; text: string } | null;
 }
 
 export const initialProfileIoState: ProfileIoState = {
@@ -36,10 +39,11 @@ export const initialProfileIoState: ProfileIoState = {
   mode: "merge",
   checked: null,
   errors: [],
-  confirming: false,
+  confirming: null,
   applying: false,
   resultMessage: null,
   applyError: null,
+  announcement: null,
 };
 
 export type ProfileIoAction =
@@ -50,10 +54,10 @@ export type ProfileIoAction =
   | { type: "copyFailed"; seq: number }
   | { type: "copied"; seq: number }
   | { type: "setText"; text: string }
-  | { type: "setMode"; mode: ImportMode }
-  | { type: "checkOk"; profiles: ImportedProfile[] }
+  | { type: "setMode"; mode: ImportMode; announce?: string }
+  | { type: "checkOk"; profiles: ImportedProfile[]; announce: string }
   | { type: "checkFailed"; errors: string[] }
-  | { type: "requestConfirm" }
+  | { type: "requestConfirm"; key: string; announce: string }
   | { type: "cancelConfirm" }
   | { type: "applyStarted" }
   | { type: "applySucceeded"; submitted: string; message: string }
@@ -68,6 +72,11 @@ const clearedExport = {
   exportError: null,
   copyFailed: false,
 } as const;
+
+/** `state` with `text` queued for screen readers; the counter makes a repeat of the same text count. */
+function say(state: ProfileIoState, text: string): ProfileIoState {
+  return { ...state, announcement: { seq: (state.announcement?.seq ?? 0) + 1, text } };
+}
 
 export function profileIoReducer(state: ProfileIoState, action: ProfileIoAction): ProfileIoState {
   switch (action.type) {
@@ -97,45 +106,62 @@ export function profileIoReducer(state: ProfileIoState, action: ProfileIoAction)
         importText: action.text,
         checked: null,
         errors: [],
-        confirming: false,
+        confirming: null,
         resultMessage: null,
         applyError: null,
       };
     case "setMode":
       if (state.applying || state.mode === action.mode) return state;
       // Validation does not depend on the mode, so a Check result stays valid.
-      return { ...state, mode: action.mode, confirming: false, applyError: null };
+      return action.announce
+        ? say({ ...state, mode: action.mode, confirming: null, applyError: null }, action.announce)
+        : { ...state, mode: action.mode, confirming: null, applyError: null };
     case "checkOk":
-      return { ...state, checked: action.profiles, errors: [], confirming: false, resultMessage: null, applyError: null };
+      return say(
+        { ...state, checked: action.profiles, errors: [], confirming: null, resultMessage: null, applyError: null },
+        action.announce,
+      );
     case "checkFailed":
-      return { ...state, checked: null, errors: action.errors, confirming: false, resultMessage: null, applyError: null };
+      return say(
+        { ...state, checked: null, errors: action.errors, confirming: null, resultMessage: null, applyError: null },
+        action.errors.join(" "),
+      );
     case "requestConfirm":
-      return state.applying || !state.checked ? state : { ...state, confirming: true };
+      return state.applying || !state.checked ? state : say({ ...state, confirming: action.key }, action.announce);
     case "cancelConfirm":
-      return state.confirming ? { ...state, confirming: false } : state;
+      return state.confirming !== null ? { ...state, confirming: null } : state;
     case "applyStarted":
-      return { ...state, applying: true, confirming: false, applyError: null, resultMessage: null };
+      return { ...state, applying: true, confirming: null, applyError: null, resultMessage: null };
     case "applySucceeded":
-      return {
-        ...state,
-        applying: false,
-        confirming: false,
-        checked: null,
-        errors: [],
-        // Only if nothing newer was pasted meanwhile; the text can hold environment values.
-        importText: state.importText === action.submitted ? "" : state.importText,
-        resultMessage: action.message,
-        applyError: null,
-      };
+      return say(
+        {
+          ...state,
+          applying: false,
+          confirming: null,
+          checked: null,
+          errors: [],
+          // Only if nothing newer was pasted meanwhile; the text can hold environment values.
+          importText: state.importText === action.submitted ? "" : state.importText,
+          resultMessage: action.message,
+          applyError: null,
+        },
+        action.message,
+      );
     case "applyRefused":
-      return { ...state, applying: false, confirming: false, checked: null, errors: [], applyError: action.message };
+      return say(
+        { ...state, applying: false, confirming: null, checked: null, errors: [], applyError: action.message },
+        action.message,
+      );
     case "applyFailed":
-      return { ...state, applying: false, confirming: false, applyError: `Not imported. ${action.message}` };
+      return say(
+        { ...state, applying: false, confirming: null, applyError: `Not imported. ${action.message}` },
+        `Not imported. ${action.message}`,
+      );
     case "listChanged":
     case "editorOpened": {
-      const clearsExport = action.type === "listChanged" && state.exportText !== null;
-      if (!state.confirming && !clearsExport) return state;
-      return { ...state, ...(clearsExport ? clearedExport : null), confirming: false };
+      const clearsExport = action.type === "listChanged" && (state.exportText !== null || state.exportError !== null);
+      if (state.confirming === null && !clearsExport) return state;
+      return { ...state, ...(clearsExport ? clearedExport : null), confirming: null };
     }
   }
 }
@@ -162,26 +188,22 @@ export function resolveEditing(editing: string | null, ids: readonly string[]): 
   return editing !== null && ids.includes(editing) ? editing : null;
 }
 
-/**
- * The one message a screen reader should hear for the card now, or null: every validation problem,
- * or the confirmation text while it is being asked.
- */
-export function announcementFor(
-  state: ProfileIoState,
-  plan: PlanResult | null,
-  confirmation: string | null = null,
-): string | null {
-  if (state.confirming && confirmation) return confirmation;
-  const first = state.resultMessage ?? state.applyError ?? (state.errors.length > 0 ? state.errors.join(" ") : null);
-  if (first) return first;
-  if (!plan) return null;
-  if (!plan.ok) return plan.message;
-  return `Checked. ${describePlan(plan, state.mode).join(" ")}`;
+/** What a screen reader hears after a Check: the preview, or why there is none. */
+export function checkAnnouncement(plan: PlanResult, mode: ImportMode): string {
+  return plan.ok ? `Checked. ${describePlan(plan, mode).join(" ")}` : plan.message;
 }
 
-/** The confirmation is on screen only while it exists; a stale flag must not hide every button. */
-export function confirmationShown(state: ProfileIoState, confirmation: string | null): boolean {
-  return state.confirming && confirmation !== null;
+/**
+ * The confirmation is on screen only while the user's answer is bound to the plan's current key:
+ * a plan that changed underneath (another device added a label) must be confirmed afresh.
+ */
+export function confirmationShown(state: ProfileIoState, key: string | null): boolean {
+  return key !== null && state.confirming === key;
+}
+
+/** Apply may run when the plan needs no confirmation, or the user confirmed exactly this plan. */
+export function confirmationSatisfied(state: ProfileIoState, key: string | null): boolean {
+  return key === null || state.confirming === key;
 }
 
 /** The editor and an import must not overlap: no new editor while an import is saving. */
@@ -197,6 +219,16 @@ export const EDITOR_REMOVED_MESSAGE = "This profile was removed on another devic
  */
 export function listChangeAction(previous: string | null, next: string | null): ProfileIoAction | null {
   return previous !== next ? { type: "listChanged" } : null;
+}
+
+/** Runs a settings reload; the message to show when it fails, else null. Never rejects. */
+export async function retryReload(reload: () => Promise<void>): Promise<string | null> {
+  try {
+    await reload();
+    return null;
+  } catch {
+    return "Could not reload the profile settings. Check the connection and try again.";
+  }
 }
 
 /** What the unreadable-settings screen should say about a kept import, or null. */

@@ -44,8 +44,8 @@ describe("profile import and export source checks", () => {
   it("the card applies through the controller with its revision and guards the press", () => {
     const card = read("client/profile-io.tsx");
     expect(card).toMatch(/controller\.apply\(okPlan\.result, revision\)/);
-    expect(card).toMatch(/applyPress\(confirmation\) === "confirm"/);
-    expect(card).toMatch(/announcementFor\(io, plan, confirmation\)/);
+    // Wiring only: the decisions themselves are tested as functions in profile-io-state.test.ts.
+    expect(card).toMatch(/!confirmationSatisfied\(io, key\)\) return/);
     expect(card).toMatch(/io\.includeEnv \?[\s\S]*accessibilityRole="alert"[\s\S]*API keys/);
   });
 
@@ -70,12 +70,14 @@ describe("profile import and export source checks", () => {
     expect(screen).not.toMatch(/parseEnv/);
     // The unreadable screen keeps the import visible and offers a retry.
     expect(screen).toMatch(/unavailableNotes\(io\)/);
-    expect(screen).toMatch(/state\.status === "error"[\s\S]*state\.reload\(\)/);
+    expect(screen).toMatch(/state\.status === "error"/);
     // The card renders its buttons from the confirmation that exists, and drops a stale flag.
-    expect(card).toMatch(/confirmationShown\(io, confirmation\)/);
-    expect(card).toMatch(/io\.confirming && confirmation === null[\s\S]*cancelConfirm/);
-    expect(card).toMatch(/announcementFor\(io, plan, confirmation\)/);
-    expect(card).toMatch(/Platform\.OS !== "android"/);
+    expect(card).toMatch(/confirmationShown\(io, key\)/);
+    expect(card).toMatch(/io\.confirming !== null && io\.confirming !== key[\s\S]*cancelConfirm/);
+    // Announcements come from the screen, which stays mounted, and a failed retry is caught.
+    expect(card).not.toMatch(/AccessibilityInfo/);
+    expect(screen).toMatch(/Platform\.OS !== "android"[\s\S]*announceForAccessibility\(io\.announcement\.text\)/);
+    expect(screen).toMatch(/retryReload\(\(\) => state\.reload\(\)\)/);
     expect(card).toMatch(/type: "copied", seq/);
   });
 

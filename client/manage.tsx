@@ -18,10 +18,11 @@ import {
   listChangeAction,
   profileIoReducer,
   resolveEditing,
+  retryReload,
   unavailableNotes,
 } from "./profile-io-state";
 import { removalMessage } from "./project-sections";
-import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { AccessibilityInfo, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   type Profile,
   MAX_RECENT_WORKSPACES,
@@ -149,6 +150,7 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
   const [recentLimit, setRecentLimit] = useState("");
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [reloadError, setReloadError] = useState<string | null>(null);
   const paseo = usePaseo();
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -186,6 +188,13 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
     if (change) dispatchIo(change);
     previousKey.current = profilesKey;
   }, [profilesKey]);
+  useEffect(() => {
+    // Sent from here, not from the card: the card unmounts when the settings become unreadable, and
+    // a repeated Check must be heard again. Android already announces the card's live regions.
+    if (io.announcement && Platform.OS !== "android") {
+      void AccessibilityInfo.announceForAccessibility(io.announcement.text);
+    }
+  }, [io.announcement]);
   const profileIds = state.status === "ready" ? state.values.profiles.map((profile) => profile.id) : null;
   useEffect(() => {
     // The profile being edited was removed here or on another device: leave the editor.
@@ -234,8 +243,17 @@ export function ManageScreen({ theme, layout }: PluginScreenProps) {
             {note}
           </Text>
         ))}
+        {reloadError ? (
+          <Text accessibilityRole="alert" style={styles.danger}>
+            {reloadError}
+          </Text>
+        ) : null}
         {state.status === "error" ? (
-          <Pressable accessibilityRole="button" onPress={() => void state.reload()} style={styles.button}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void retryReload(() => state.reload()).then(setReloadError)}
+            style={styles.button}
+          >
             <Text style={styles.buttonText}>Try again</Text>
           </Pressable>
         ) : null}

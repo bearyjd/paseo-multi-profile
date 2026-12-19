@@ -470,6 +470,9 @@ describe("planImport", () => {
   it("uses profilesEqual for unchanged", () => {
     const result = plan([home, work], imported(defaults, true), "merge");
     expect(result.result.every((p, i) => profilesEqual(p, defaults[i]))).toBe(true);
+    expect(result).toMatchObject({ added: 0, updated: 0, unchanged: 2, changed: false });
+    const control = plan([home, work], imported([home, { ...work, name: "Job" }], true), "merge");
+    expect(control).toMatchObject({ added: 0, updated: 1, unchanged: 1, changed: true });
   });
 });
 
@@ -581,5 +584,49 @@ describe("review fixes (round 2)", () => {
       env: {},
       envProviders: ["a", "b"],
     });
+  });
+});
+
+describe("review fixes (round 3)", () => {
+  const text = (profiles: unknown[]) =>
+    JSON.stringify({ format: PROFILE_IO_FORMAT, version: 1, includesEnv: true, profiles });
+  const entry = (envProviders: string[]) => ({ id: "work", name: "Work", icon: "Briefcase", env: work.env, envProviders });
+
+  it("checks a document where Object.hasOwn does not exist", () => {
+    const original = Object.hasOwn;
+    // React Native JavaScriptCore of some supported versions lacks it.
+    delete (Object as { hasOwn?: unknown }).hasOwn;
+    try {
+      expect(parseProfileDocument(text([entry([])])).ok).toBe(true);
+    } finally {
+      Object.hasOwn = original;
+    }
+  });
+
+  it("rejects a provider name with a line break", () => {
+    const result = parseProfileDocument(text([entry(["claude\ncodex"])]));
+    expect(result.ok).toBe(false);
+    expect(parseProfileDocument(text([entry(["claude\rcodex"])])).ok).toBe(false);
+    expect(buildExport([{ ...work, envProviders: ["a\nb"] }], true).ok).toBe(false);
+  });
+
+  it("counts a provider list that was one line-broken name as changed", () => {
+    const stored: Profile = { ...work, envProviders: ["claude\ncodex"] };
+    const document = parseProfileDocument(text([entry(["claude", "codex"])]));
+    if (!document.ok) throw new Error(document.errors.join());
+    const result = planImport([stored], document.profiles, "merge", new Set());
+    if (!result.ok) throw new Error(result.message);
+    expect(result.envReplaced).toBe(1);
+  });
+
+  it("detects provider broadening in linear time", () => {
+    const many = Array.from({ length: 30000 }, (_, i) => `p${i}`);
+    const stored: Profile = { ...work, envProviders: many };
+    const document = parseProfileDocument(text([entry(many)]));
+    if (!document.ok) throw new Error(document.errors.join());
+    const started = Date.now();
+    const result = planImport([stored], document.profiles, "merge", new Set());
+    expect(Date.now() - started).toBeLessThan(150);
+    expect(result.ok && result.envChanges).toEqual([]);
   });
 });

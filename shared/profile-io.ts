@@ -73,7 +73,7 @@ export type PlanResult = ImportPlan | { ok: false; message: string };
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const hasOwn = (value: object, key: string): boolean => Object.hasOwn(value, key);
+const hasOwn = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
 
 /** Id or name safe to echo: control characters removed, cut to `max` characters. */
 function printable(value: unknown, max: number): string {
@@ -110,8 +110,10 @@ function profileProblems(profile: Profile, forExport: boolean): Problem[] {
   // Import trims and de-duplicates providers as the editor does; export refuses what it would change,
   // so a restriction like [" claude "] (which matches no launch) never turns into ["claude"].
   // A comma cannot survive the editor's comma-separated field, so it would change on a later edit.
+  // A line break would be read as two providers by the stored list's line-based comparison and by the editor.
   if (
     trimmed.some((item) => item === "" || item.includes(",")) ||
+    profile.envProviders.some((item) => /[\r\n]/.test(item)) ||
     (forExport &&
       (new Set(trimmed).size !== trimmed.length || profile.envProviders.some((item, i) => item !== trimmed[i])))
   ) {
@@ -126,7 +128,7 @@ const IMPORT_REASON: Record<Problem, string> = {
     "an environment variable name is not valid. Names use letters, digits and _, and do not start with a digit.",
   envValue:
     "an environment value has a line break or starts or ends with a space, which this app cannot keep. Remove it from the text and set the variable on the Profiles screen.",
-  providers: "a provider name is blank or contains a comma.",
+  providers: "a provider name is blank or contains a comma or a line break.",
 };
 
 const EXPORT_REASON: Record<Problem, string> = {
@@ -278,6 +280,10 @@ export function parseProfileDocument(text: string): ParseResult {
   return { ok: true, profiles };
 }
 
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
 function sameEnv(a: Record<string, string>, b: Record<string, string>): boolean {
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => hasOwn(b, key) && a[key] === b[key]);
@@ -287,7 +293,8 @@ function sameEnv(a: Record<string, string>, b: Record<string, string>): boolean 
 function broadensProviders(before: readonly string[], next: readonly string[]): boolean {
   if (before.length === 0) return false;
   if (next.length === 0) return true;
-  return next.some((item) => !before.includes(item));
+  const known = new Set(before);
+  return next.some((item) => !known.has(item));
 }
 
 /** The profile the text describes, keeping a stored profile's environment when the text has none. */
@@ -339,7 +346,7 @@ export function planImport(
     const had = Object.keys(before.env).length;
     if (
       entry.hasEnv &&
-      (!sameEnv(next.env, before.env) || next.envProviders.join("\n") !== before.envProviders.join("\n"))
+      (!sameEnv(next.env, before.env) || !sameList(next.envProviders, before.envProviders))
     ) {
       envReplaced += 1;
     }
@@ -481,6 +488,20 @@ export function confirmationText(plan: ImportPlan, mode: ImportMode): string | n
   if (env) parts.push(env);
   if (labels) parts.push(labels);
   return parts.join(" ");
+}
+
+/**
+ * What a pending confirmation is bound to: its text plus the profiles it names. Null when Apply
+ * needs no confirmation. A confirmation answered for one key never authorizes another.
+ */
+export function confirmationKey(plan: ImportPlan, mode: ImportMode): string | null {
+  const text = confirmationText(plan, mode);
+  if (text === null) return null;
+  return JSON.stringify([
+    text,
+    plan.labelRevivals.map((item) => item.id),
+    plan.envChanges.map((change) => `${change.id}:${change.kind}`),
+  ]);
 }
 
 /** The line shown after a successful apply. */

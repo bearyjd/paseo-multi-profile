@@ -368,3 +368,19 @@ Verified against the code before deciding: `ProfileSchema` defaults fill `env` a
 | 10 | Medium: wrong Unassigned wording; device settings reactivate on restoration | Accept. Wording corrected; device settings stay untouched by design and the restoration effect is documented and tested. | 3, 5.3, 6.4, test 35, 35b |
 | 11 | Medium: non-editable TextInput not selectable on Android, live region Android-only, huge pastes | Accept. Selectable bounded `Text` for export, bounded fields, buttons above overflow, iOS announcement, real-device probe. | 5.2, 9, manual probe |
 | 12 | Medium: tests miss reload failures, raw `__proto__` keys, hook behaviour; wrong probe expectation | Accept. Tests reworked to the never-throws contract, reload rejection, raw `__proto__`, and hook tests; probe corrected (preserved env is still injected). | 13 |
+
+### Round 3 (Codex review of the branch)
+
+All nine findings were checked against the code and held up; none was rejected.
+
+| # | Finding | Decision | Evidence |
+| --- | --- | --- | --- |
+| 13 | High: a pending Replace confirmation survives a changed set of affected workspace labels | Accept. The answer is the plan's confirmation key (its text plus the revived label ids and env change ids), not a boolean; it shows and authorizes Apply only while it equals the current key, and is dropped when the key changes. | `confirmationKey`, `confirmationShown`, `confirmationSatisfied`; state tests |
+| 14 | High: `Object.hasOwn` missing on some React Native JavaScriptCore | Accept. `Object.prototype.hasOwnProperty.call`. | Test deletes `Object.hasOwn` and parses; fails without the fix |
+| 15 | Medium: Try again drops the reload rejection | Accept. `retryReload` returns a message shown on the unreadable screen; the draft is untouched. | `retryReload` test |
+| 16 | Medium: quadratic provider broadening check | Accept. A `Set`. | 30000 providers: 649 ms before, under 150 ms after |
+| 17 | Medium: newline join hides `["a\nb"]` becoming `["a","b"]` | Accept. Element-wise comparison, and a provider name with a line break is rejected on import and export. | planning and parse tests |
+| 18 | Medium: announcements depend on the message string and the card unmounts | Accept. Completed actions set `announcement {seq, text}` in the reducer; the screen, which stays mounted, announces it. This drops `announcementFor` and the card's effect. Android keeps relying on the live regions of the mounted card, so a refusal that unmounts the card is not announced there (accepted limit; the unreadable screen shows the message as an alert). | reducer test: same text twice gives two seqs |
+| 19 | Low: a failed export's message survives a list change | Accept. Cleared independently of the export text. | reducer test |
+| 20 | Low: source-fragment tests for confirmation | Accept. The decisions are functions with transition tests; the source test now checks only wiring. | `confirmationSatisfied` tests |
+| 21 | Low: unchanged test does not assert counts | Accept. Asserts added, updated and unchanged counts plus a differing control. | planImport test |
