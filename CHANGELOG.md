@@ -4,6 +4,8 @@ All notable user-visible changes. Format: Keep a Changelog. Versions: semver.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
 - Profiles screen: Export and Import for profiles. Export is text you copy and leaves environment values out unless you turn them on; Import checks the whole text first and applies it as Merge or Replace in one save, or not at all, and asks first when it would overwrite or delete environment values. Workspace labels and device settings are not changed.
 - Profiles sidebar: a filter box above the tree narrows projects and workspaces by name (case-insensitive substring), auto-expands what matches and offers a Clear filter button when nothing matches. It applies on top of the selected profile, Recent and Pinned, and is kept per device for the session only.
 - Profiles: select several workspaces on the Profiles screen and assign them to one profile, or clear their profile (with confirmation), in one action. Every change is checked against the host afterwards, failed workspaces stay selected so you can retry, and a workspace where only part of the change was applied is reported with the profiles it now has. Assigning a workspace from the sidebar no longer interleaves with an assignment in progress. Removing a profile only considers workspaces of the same host and stops assignments to it while it is removed.
@@ -91,7 +93,8 @@ First release of paseo-multi-profile.
 
 Requires Paseo 0.17.4 or later.
 
-[Unreleased]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/bearyjd/paseo-multi-profile/compare/v0.1.1...v0.2.0
